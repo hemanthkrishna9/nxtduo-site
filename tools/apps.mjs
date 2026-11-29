@@ -128,6 +128,57 @@ export const apps = [
     privacy: { effective: "5 October 2026", intro: "A short summary of how NxtDue handles your data. The full policy is on nxtdue.com." },
   },
   {
+    slug: "nxtlauncher",
+    name: "NxtLauncher",
+    short: "Android home screen themes",
+    category: "Personalisation · Launcher",
+    tagline: "A home screen that feels like yours.",
+    summary:
+      "An Android launcher with hand-made themes, gentle effects like rain and snow, and a daily streak that unlocks new themes. Your app list never leaves your phone, and there are no ads on the home screen.",
+    status: { label: "Coming soon to Google Play", kind: "dev" },
+    statusNote: "In final testing. Coming soon to Google Play for Android phones.",
+    chips: ["Android", "Free with optional Premium", "English · हिंदी"],
+    accent: "#ff4f1f",
+    accentInk: "#b3330f",
+    cta: { label: "Ask about early access", href: mail("NxtLauncher early access"), external: true },
+    facts: { Status: "In testing · Google Play soon", Platform: "Android 8 and newer", Price: "Free · Premium ₹49/month, ₹499/year or ₹1,999 once", Languages: "English, Hindi" },
+    seo: {
+      title: "NxtLauncher: Android launcher with beautiful themes",
+      description:
+        "NxtLauncher is an Android home screen launcher with hand-made themes, rain and snow effects, folders, hidden apps and a daily streak. No ads on the home screen.",
+      appCategory: "UtilitiesApplication",
+      os: "Android",
+      sameAs: [],
+      free: true,
+    },
+    sections: [
+      {
+        h: "What it does",
+        html: `<p>NxtLauncher replaces your phone's home screen. Pick a theme, and your clock, dock and app icons change to match it. Turn on rain, snow, leaves or petals, and they fall gently over your icons.</p>
+<ul class="features">
+<li><b>Themes</b><span>Free themes, premium themes and live themes, each made by hand.</span></li>
+<li><b>Roadmap streak</b><span>Open your phone on more days, earn keys, and unlock new themes for free.</span></li>
+<li><b>Your apps, your way</b><span>Folders, hidden apps with a lock, icon packs, gestures and backup.</span></li>
+<li><b>Private</b><span>No account, and your app list never leaves your phone.</span></li>
+</ul>`,
+      },
+      {
+        h: "Free and Premium",
+        html: `<p>NxtLauncher is free. A few theme or effect switches each day are free; after that you can watch 3 short ads, only when you choose to. There are never ads on the home screen. Premium removes all ads and opens every premium theme: ₹49 a month, ₹499 a year, or ₹1,999 once for life. You can also buy a single theme to keep.</p>`,
+      },
+      {
+        h: "How to get it",
+        html: `<p>NxtLauncher is in final testing and is coming soon to Google Play. It needs Android 8 or newer. iPhones do not allow other home screens, so there is no iPhone version.</p>`,
+      },
+    ],
+    faq: [
+      ["Is NxtLauncher free?", "Yes. You can use it free. Premium (₹49 a month, ₹499 a year or ₹1,999 once) removes the ads and opens every premium theme."],
+      ["Are there ads on my home screen?", "No. Ads play only when you choose to watch them to switch a theme or an effect, after the free switches for the day."],
+      ["Is there an iPhone version?", "No. iPhones do not allow a different home screen app, so NxtLauncher is for Android only."],
+    ],
+    privacy: { effective: "29 November 2026", intro: "This policy explains what NxtLauncher does with your data. In short: there is no account and no NxtDuo server, your app list stays on your phone, and the only outside services are Google AdMob (ads you choose to watch), Google Play (purchases) and Open-Meteo (weather, if you turn it on)." },
+  },
+  {
     slug: "passon",
     name: "PassOn",
     short: "Pass on a ticket you can't use",
