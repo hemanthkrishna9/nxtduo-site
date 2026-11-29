@@ -157,7 +157,7 @@ export const apps = [
         html: `<p>NxtLauncher replaces your phone's home screen. Pick a theme, and your clock, dock and app icons change to match it. Turn on rain, snow, leaves or petals, and they fall gently over your icons.</p>
 <ul class="features">
 <li><b>Themes</b><span>Free themes, premium themes and live themes, each made by hand.</span></li>
-<li><b>Roadmap streak</b><span>Open your phone on more days, earn keys, and unlock new themes for free.</span></li>
+<li><b>Roadmap streak</b><span>Watch one short ad a day to earn a key, keep your streak, and unlock new themes for free.</span></li>
 <li><b>Your apps, your way</b><span>Folders, hidden apps with a lock, icon packs, gestures and backup.</span></li>
 <li><b>Private</b><span>No account, and your app list never leaves your phone.</span></li>
 </ul>`,
@@ -173,7 +173,7 @@ export const apps = [
     ],
     faq: [
       ["Is NxtLauncher free?", "Yes. You can use it free. Premium (₹49 a month, ₹499 a year or ₹1,999 once) removes the ads and opens every premium theme."],
-      ["Are there ads on my home screen?", "No. Ads play only when you choose to watch them to switch a theme or an effect, after the free switches for the day."],
+      ["Are there ads on my home screen?", "No. Ads play only when you choose to watch them: to switch a theme or an effect after the free switches for the day, or to earn a Roadmap key. Premium has no ads at all."],
       ["Is there an iPhone version?", "No. iPhones do not allow a different home screen app, so NxtLauncher is for Android only."],
     ],
     privacy: { effective: "29 November 2026", intro: "This policy explains what NxtLauncher does with your data. In short: there is no account and no NxtDuo server, your app list stays on your phone, and the only outside services are Google AdMob (ads you choose to watch), Google Play (purchases) and Open-Meteo (weather, if you turn it on)." },
