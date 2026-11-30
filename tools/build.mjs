@@ -3,6 +3,7 @@
 //   sitemap.xml, llms.txt
 // Usage: node tools/build.mjs        (no dependencies)
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { apps, SITE, EMAIL, SOCIAL } from "./apps.mjs";
@@ -15,9 +16,11 @@ const N = apps.length;
 
 const esc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 const pad = (n) => String(n).padStart(2, "0");
-const icon = (a) => `/assets/apps/${a.slug}.webp`;
-const iconSm = (a) => `/assets/apps/${a.slug}-144.webp`;
-const og = (slug) => (existsSync(join(ROOT, `assets/og/${slug}.jpg`)) ? `${SITE}/assets/og/${slug}.jpg` : `${SITE}/assets/og/home.jpg`);
+// Images are cached for a week (_headers), so add a short content hash: a changed icon gets a new URL and shows at once.
+const ver = (p) => (existsSync(join(ROOT, p)) ? `${p}?v=${createHash("sha1").update(readFileSync(join(ROOT, p))).digest("hex").slice(0, 8)}` : p);
+const icon = (a) => ver(`/assets/apps/${a.slug}.webp`);
+const iconSm = (a) => ver(`/assets/apps/${a.slug}-144.webp`);
+const og = (slug) => `${SITE}${ver(existsSync(join(ROOT, `assets/og/${slug}.jpg`)) ? `/assets/og/${slug}.jpg` : "/assets/og/home.jpg")}`;
 const tagClass = (a) => (a.status.kind === "live" ? "tag live" : "tag");
 const nameHtml = (a) => esc(a.name) + (a.alt ? ` <span class="alt" lang="${a.alt.lang}">${a.alt.text}</span>` : "");
 const ext = (l) => (l.external ? ` rel="noopener"` : "");
@@ -41,7 +44,7 @@ function contrast(hex) {
 for (const a of apps) {
   const r = contrast(a.accentInk);
   if (r < 4.5) console.warn(`! ${a.slug}: accentInk ${a.accentInk} is only ${r.toFixed(2)}:1 on white`);
-  for (const f of [icon(a), iconSm(a), `/tools/privacy/${a.slug}.html`]) if (!existsSync(join(ROOT, f))) console.warn(`! ${a.slug}: missing ${f}`);
+  for (const f of [icon(a), iconSm(a), `/tools/privacy/${a.slug}.html`]) if (!existsSync(join(ROOT, f.split("?")[0]))) console.warn(`! ${a.slug}: missing ${f}`);
 }
 
 const FONTS = `<link rel="preload" href="/fonts/plus-jakarta-sans-latin-var.woff2" as="font" type="font/woff2" crossorigin />`;
