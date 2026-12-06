@@ -163,3 +163,8 @@ h1 .alt { font-size: .42em; font-weight: 600; letter-spacing: 0; color: var(--ac
   .ctas .btn { width: 100%; justify-content: center; }
 }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* Guides (/guides/<slug>/) */
+.guide .block { overflow-x: auto; }
+.guide table { min-width: 560px; }
+.guide td b { white-space: nowrap; }

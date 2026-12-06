@@ -13,3 +13,7 @@ Website: https://nxtduo.com/
 - [PassOn](https://nxtduo.com/passon/): Can't use your movie or event ticket? List it on PassOn and give it free to someone who needs one. You chat on PassOn without sharing your phone number. PassOn never handles money. Status: Live on the web. Free at passon.nxtduo.com. The App Store and Google Play apps are coming soon. Privacy policy: https://nxtduo.com/passon/privacy/
 - [Publik](https://nxtduo.com/publik/): A free guide to about 1,880 public spaces in Bengaluru: parks, playgrounds, lakes, libraries and public toilets, with timings, directions, "open now" and "near me". Visitors can add photos and notes, and flag a place that is under repair. Status: Live. Free on the web at publik.nxtduo.com. Privacy policy: https://nxtduo.com/publik/privacy/
 - [Meter Mele](https://nxtduo.com/meter-mele/): Drive an auto through streets built from real map data. Pick up passengers and get them there before the meter beats you. Potholes, rain, night rides and leaderboards, in the browser on any phone or laptop. Status: Live · Play free. Free in your browser at meter-mele.pages.dev. Privacy policy: https://nxtduo.com/meter-mele/privacy/
+
+## Guides
+
+- [NRI checklist: every renewal date for your parents' papers in India](https://nxtduo.com/guides/nri-parents-documents-checklist/): Living abroad? A plain checklist of the insurance, vehicle, property, bank and pension dates your parents in India have each year, and how to track them from anywhere.
