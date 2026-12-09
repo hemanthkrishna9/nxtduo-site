@@ -18,6 +18,7 @@ const OUTBOUND = {
   '/go/nxtdue': 'https://apps.apple.com/app/nxtdue-renewal-reminders/id6804763092',
   '/go/nxtdue-android': 'https://play.google.com/store/apps/details?id=com.nxtdue.app',
   '/go/talk-with-swamy': 'https://apps.apple.com/app/arunachala-talk-with-swamy/id6820882475',
+  '/go/talk-with-swamy-android': 'https://play.google.com/store/apps/details?id=com.nxtduo.swamy',
 };
 
 export default {

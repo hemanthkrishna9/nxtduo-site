@@ -30,21 +30,22 @@ export const apps = [
     tagline: "Sit with Ramana Maharshi's words.",
     summary:
       "A quiet chat on the teachings of Sri Ramana Maharshi. Ask in your own words; it answers in his calm style, using only passages from his recorded words in 10 books, and names the book each answer comes from.",
-    status: { label: "Live on the web & iPhone", kind: "live" },
-    statusNote: "Free on the web and the App Store. Android is coming soon.",
-    chips: ["Web", "iPhone", "Android soon", "Free"],
+    status: { label: "Live on web, iPhone & Android", kind: "live" },
+    statusNote: "Free on the web, the App Store and Google Play.",
+    chips: ["Web", "iPhone", "Android", "Free"],
     accent: "#c9a23a",
     accentInk: "#2e7d4f",
     cta: { label: "Open Talk With Swamy", href: "https://ramana.nxtduo.com", external: true },
     cta2: { label: "Get it on the App Store", href: "/go/talk-with-swamy", external: true },
-    facts: { Status: "Live on web and iPhone · Android soon", Platforms: "Web, iPhone (Android soon)", Price: "Free", Language: "English" },
+    cta3: { label: "Get it on Google Play", href: "/go/talk-with-swamy-android", external: true },
+    facts: { Status: "Live on web, iPhone and Android", Platforms: "Web, iPhone, Android", Price: "Free", Language: "English" },
     seo: {
       title: "Talk With Swamy: chat with Ramana Maharshi's words",
       description:
         "Talk With Swamy is a free AI chat app that answers questions using only the recorded words of Sri Ramana Maharshi, and names the source book for every answer.",
       appCategory: "LifestyleApplication",
-      os: "Web, iOS",
-      sameAs: ["https://apps.apple.com/app/arunachala-talk-with-swamy/id6820882475"],
+      os: "Web, iOS, Android",
+      sameAs: ["https://apps.apple.com/app/arunachala-talk-with-swamy/id6820882475", "https://play.google.com/store/apps/details?id=com.nxtduo.swamy"],
       free: true,
       download: "https://apps.apple.com/app/arunachala-talk-with-swamy/id6820882475",
     },
@@ -62,7 +63,7 @@ export const apps = [
       },
       {
         h: "How to get it",
-        html: `<p>Use it now in your browser at <a href="https://ramana.nxtduo.com">ramana.nxtduo.com</a>. New to his teaching? Read <a href="https://ramana.nxtduo.com/who-am-i-nan-yar/">Who am I? (Nan Yar) explained</a> or <a href="https://ramana.nxtduo.com/faq/">the questions and answers</a>. On iPhone, get it free on the <a href="/go/talk-with-swamy">App Store</a>. The Android app is coming soon. It is free, with no paid tier; to keep it free, each device has a daily message limit.</p>`,
+        html: `<p>Use it now in your browser at <a href="https://ramana.nxtduo.com">ramana.nxtduo.com</a>. New to his teaching? Read <a href="https://ramana.nxtduo.com/who-am-i-nan-yar/">Who am I? (Nan Yar) explained</a> or <a href="https://ramana.nxtduo.com/faq/">the questions and answers</a>. On iPhone, get it free on the <a href="/go/talk-with-swamy">App Store</a>. On Android, get it free on <a href="/go/talk-with-swamy-android">Google Play</a>. It is free, with no paid tier; to keep it free, each device has a daily message limit.</p>`,
       },
     ],
     faq: [
