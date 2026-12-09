@@ -232,7 +232,7 @@ html.h .panel {
 .btn:hover i { transform: translateX(4px); }
 .btn.primary { background: var(--ink); color: #fff; }
 .btn.primary:hover { transform: translateY(-2px); box-shadow: 0 14px 30px rgba(11, 42, 38, .22); }
-.btn.btn-sm { padding: 14px 18px; }
+.btn.btn-sm { padding: 12px 16px; font-size: 14px; gap: 8px; }
 .btn.ghost { border-color: color-mix(in srgb, var(--ink) 22%, transparent); }
 .btn.ghost:hover { background: #fff; border-color: var(--ink); }
 

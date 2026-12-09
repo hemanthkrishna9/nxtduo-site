@@ -180,8 +180,8 @@ ${apps.map((a) => `    <a href="#${a.slug}" data-goto><img src="${iconSm(a)}" al
             <h1 class="display" id="hero-title">Apps that look after the people you <span class="serif">love.</span></h1>
             <p class="lead">We build calm, honest apps for family life: reminders that keep you on time, a quiet chat with Ramana Maharshi&rsquo;s words, a free way to pass on a ticket you can&rsquo;t use, and a guide to Bengaluru&rsquo;s parks and lakes. Each one is made for our own family first, then shared with yours.</p>
             <div class="cta">
-              <a class="btn primary btn-sm" href="/go/nxtdue" rel="noopener" aria-label="NxtDue on the App Store">App Store <i aria-hidden="true">↗</i></a>
-              <a class="btn primary btn-sm" href="/go/nxtdue-android" rel="noopener" aria-label="NxtDue on Google Play">Google Play <i aria-hidden="true">↗</i></a>
+              <a class="btn primary btn-sm" href="/go/nxtdue" rel="noopener" aria-label="NxtDue on the App Store">NxtDue · App Store <i aria-hidden="true">↗</i></a>
+              <a class="btn primary btn-sm" href="/go/nxtdue-android" rel="noopener" aria-label="NxtDue on Google Play">NxtDue · Google Play <i aria-hidden="true">↗</i></a>
               <a class="btn ghost" href="#studio" data-goto>About the studio</a>
             </div>
             <p class="hero-note">${live} live today · tap any app to jump to it <span class="arrow" aria-hidden="true">→</span></p>
