@@ -17,10 +17,18 @@ It is not part of the static site: `/.assetsignore` keeps this folder off nxtduo
 4. Buyer says OK: `status NX-AB23 ready`. Only this step lets the app download the pack.
 5. Buyer does not like it: `node tools/orders.mjs refund NX-AB23`. It deletes at once the photos, pack, preview video,
    brief, name, email and mobile, and keeps only ref, Play order number, amount, dates and status `refunded`.
-   Then do what it prints: refund in Play Console, delete the ChatGPT chats, send the thank-you message.
+   Then do what it prints: refund in Play Console, send the thank-you message, delete the Zoho order emails,
+   the ChatGPT chats, the preview in WhatsApp (if sent there) and `~/NxtDuo-orders/<ref>`.
 
 The preview video shows the buyer's photos. It stays in `orders/<ref>/` and is deleted with the photos
-(30 days after ready, or at once on refund). A refund that only Play reports (daily cron) is wiped the same way 30 days later.
+(30 days after ready, or at once on refund).
+`photos` saves to `~/NxtDuo-orders/<ref>` and refuses any folder inside a git repo (this repo is public and is the live site).
+
+Daily cron (01:30 UTC): a refund that only Play reports is wiped at once, like `refund`. An unfinished order
+(received / in_progress / first_look) with no activity (created, status, preview, pack) for 30 days is wiped too;
+its status stays, so refund it or tell the buyer. Files under `orders/<ref>/` with no D1 row and older than 1 hour are deleted.
+After any wipe the cron emails support@ the hand steps (refs only, no personal data).
+Wrong recovery codes are limited per IP (20 an hour); there is no per-order lockout.
 
 ## Run locally
 ```
@@ -33,7 +41,7 @@ npx wrangler dev --local --ip 127.0.0.1
 ```
 Mock Play tokens: `test-…` = license tester, `pending-…`, `canceled-…`, `consumed-…`, `invalid-…`, `consumefail-…`; any other token = real purchase.
 Mock mail prints the email in the dev log. Run the daily cron: `curl "http://127.0.0.1:8787/cdn-cgi/local/scheduled?cron=30+1+*+*+*"` (no `cron` = hourly retries only).
-The mock refuses to run on nxtduo.com.
+The mock answers requests only on localhost / 127.0.0.1 / ::1; any other host (nxtduo.com, workers.dev) gets an error.
 
 ## Secrets (Worker secrets only, never in git)
 - `PLAY_SERVICE_ACCOUNT`: the Google service-account JSON key.

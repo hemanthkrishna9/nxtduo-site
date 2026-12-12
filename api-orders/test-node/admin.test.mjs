@@ -3,11 +3,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { readFileSync, readdirSync, writeFileSync, mkdtempSync } from 'node:fs';
+import { readFileSync, readdirSync, writeFileSync, mkdtempSync, mkdirSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { main, AdminError } from '../../tools/orders.mjs';
+import { main, AdminError, gitRepoAbove } from '../../tools/orders.mjs';
+import { UNFINISHED_WIPE_SET } from '../src/wipe.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MIG = join(HERE, '..', 'migrations');
@@ -36,9 +37,10 @@ function world() {
     r2get: () => {},
     r2del: (key) => bucket.delete(key),
   };
-  const run = (...argv) => { out.length = 0; main(argv, io); return out.join('\n'); };
+  const run2 = (over, ...argv) => { out.length = 0; main(argv, { ...io, ...over }); return out.join('\n'); };
+  const run = (...argv) => run2({}, ...argv);
   const row = () => ({ ...db.prepare(`SELECT * FROM orders WHERE ref = 'NX-AB23'`).get() });
-  return { run, row, bucket };
+  return { run, run2, row, bucket, db };
 }
 
 test('pack upload does not release the pack; only status ready does, after first_look', () => {
@@ -111,4 +113,83 @@ test('status refunded is not a plain status change', () => {
   const w = world();
   assert.throws(() => w.run('status', 'NX-AB23', 'refunded'), (e) => e instanceof AdminError && /refund NX-AB23/.test(e.message));
   assert.equal(w.row().status, 'in_progress');
+});
+
+// ---------- Doctor Strange fixes (12 Dec) ----------
+const REPO = join(HERE, '..', '..');
+
+test('photos: default folder is ~/NxtDuo-orders/<ref>, outside the repo', () => {
+  const w = world();
+  const home = mkdtempSync(join(tmpdir(), 'home-'));
+  const said = w.run2({ home }, 'photos', 'NX-AB23');
+  assert.match(said, new RegExp(`Saved 2 photos in ${join(home, 'NxtDuo-orders', 'NX-AB23')}`));
+  assert.ok(existsSync(join(home, 'NxtDuo-orders', 'NX-AB23')));
+  assert.equal(gitRepoAbove(join(home, 'NxtDuo-orders', 'NX-AB23')), null);
+});
+
+test('photos: refuses any folder inside a git repo (this repo, or a relative path from it)', () => {
+  const w = world();
+  assert.throws(() => w.run('photos', 'NX-AB23', join(REPO, 'orders-photos', 'NX-AB23')), /inside the git repo/);
+  assert.throws(() => w.run('photos', 'NX-AB23', join(REPO, 'assets')), /inside the git repo/);
+  const home = mkdtempSync(join(tmpdir(), 'home-'));
+  mkdirSync(join(home, 'proj', '.git'), { recursive: true });
+  assert.throws(() => w.run2({ home }, 'photos', 'NX-AB23', join(home, 'proj', 'x')), /inside the git repo/);
+});
+
+test('orders-photos and NxtDuo-orders are in both .gitignore and .assetsignore', () => {
+  const lines = (f) => readFileSync(join(REPO, f), 'utf8').split('\n').map((l) => l.trim().replace(/\/$/, ''));
+  for (const f of ['.gitignore', '.assetsignore']) {
+    for (const p of ['orders-photos', 'NxtDuo-orders']) assert.ok(lines(f).includes(p), `${p} in ${f}`);
+  }
+});
+
+test('refund: hand steps include the Zoho emails, ChatGPT and the local photo folder', () => {
+  const w = world();
+  const said = w.run('refund', 'NX-AB23');
+  assert.match(said, /thank-you message/);
+  assert.match(said, /Then: Delete the order emails for NX-AB23 in Zoho/);
+  assert.match(said, /ChatGPT/);
+  assert.match(said, /~\/NxtDuo-orders\/NX-AB23/);
+  assert.ok(said.indexOf('thank-you') < said.indexOf('in Zoho (they hold'), 'thank-you before deleting the Zoho emails');
+  // Fury default 3: test flag and recovery-code hash stay.
+  assert.equal(w.row().recovery_hash, 'hash');
+  assert.equal(w.row().test, 0);
+});
+
+test('activity: status, preview and pack set activity_at', () => {
+  const w = world();
+  assert.equal(w.row().activity_at, null);
+  w.run('preview', 'NX-AB23', MP4);
+  assert.equal(w.row().activity_at, T + 86400000);
+  w.run2({ now: () => T + 2 * 86400000 }, 'pack', 'NX-AB23', PACK);
+  assert.equal(w.row().activity_at, T + 2 * 86400000);
+  w.run2({ now: () => T + 3 * 86400000 }, 'status', 'NX-AB23', 'first_look');
+  assert.equal(w.row().activity_at, T + 3 * 86400000);
+});
+
+test('a wiped unfinished order: no more work on it, but refund still works', () => {
+  const w = world();
+  w.db.exec(`UPDATE orders SET ${UNFINISHED_WIPE_SET.replace(/\?1/g, String(T))} WHERE ref = 'NX-AB23'`);
+  assert.equal(w.row().status, 'in_progress');
+  assert.throws(() => w.run('status', 'NX-AB23', 'first_look'), /no activity for 30 days/);
+  assert.throws(() => w.run('preview', 'NX-AB23', MP4), /no activity for 30 days/);
+  assert.match(w.run('list'), /DATA-DELETED/);
+  assert.match(w.run('refund', 'NX-AB23'), /NX-AB23 refunded/);
+  assert.equal(w.row().status, 'refunded');
+});
+
+test('privacy page (built HTML) states the rules the code follows', () => {
+  const html = readFileSync(join(REPO, 'nxtlauncher', 'privacy', 'index.html'), 'utf8').replace(/\s+/g, ' ');
+  assert.match(html, /preview video of it by email or WhatsApp/);
+  assert.match(html, /WhatsApp \(Meta, if we send the preview video by WhatsApp\)/);
+  assert.match(html, /Zoho \(our email/);
+  assert.match(html, /order emails in our mailbox[^<]*30 days after your theme is ready/);
+  assert.match(html, /contains cut-outs from your photos: 90 days after it is ready/);
+  assert.match(html, /not finished and nothing happens on it for 30 days: everything, except the payment record/);
+  assert.match(html, /Google Play refunds an order in another way: everything at once/);
+  assert.doesNotMatch(html, /everything 30 days after the refund/);
+  assert.doesNotMatch(html, /the only outside services are/);
+  assert.match(html, /Custom theme orders, and only those, also use Cloudflare, Zoho, OpenAI and WhatsApp/);
+  // Founder-approved sentence kept word for word.
+  assert.match(html, /Only our design team sees your photos\. We use ChatGPT \(OpenAI\) to help make your theme, with training turned off\. We delete your photos 30 days after your theme is ready\./);
 });

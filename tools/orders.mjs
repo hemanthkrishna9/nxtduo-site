@@ -4,7 +4,7 @@
 //
 //   node tools/orders.mjs list [status]            list orders (newest first)
 //   node tools/orders.mjs show <ref>               one order with the brief
-//   node tools/orders.mjs photos <ref> [dir]       download the photos (default ./orders-photos/<ref>)
+//   node tools/orders.mjs photos <ref> [dir]       download the photos (default ~/NxtDuo-orders/<ref>, never inside a git repo)
 //   node tools/orders.mjs preview <ref> <video>    upload the preview video (mp4, mov or webm) to the order folder
 //   node tools/orders.mjs pack <ref> <file.zip>    upload the theme pack (NOT downloadable until "status ready")
 //   node tools/orders.mjs status <ref> <status>    received | in_progress | first_look | ready
@@ -18,8 +18,17 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { readFileSync, mkdirSync, existsSync, realpathSync } from 'node:fs';
 import { join, dirname, resolve, extname } from 'node:path';
+import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { WIPE_SET, orderFiles } from '../api-orders/src/wipe.js';
+import { WIPE_SET, HAND_STEPS, orderFiles } from '../api-orders/src/wipe.js';
+
+// The nearest folder at or above dir that holds a .git entry (repo or worktree), or null.
+export function gitRepoAbove(dir) {
+  for (let p = resolve(dir); ; p = dirname(p)) {
+    if (existsSync(join(p, '.git'))) return p;
+    if (dirname(p) === p) return null;
+  }
+}
 
 const API_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'api-orders');
 const WRANGLER = join(API_DIR, 'node_modules', '.bin', 'wrangler');
@@ -61,18 +70,21 @@ export function main(argv, io) {
     if (!r && !dry) die(`No order ${ref}.`);
     return r || { ref, status: 'received', photo_keys: '[]' };
   }
-  const refundedStop = (r) => { if (r.status === 'refunded') die(`${r.ref} is refunded. Nothing can change on it.`); };
+  const refundedStop = (r) => {
+    if (r.status === 'refunded') die(`${r.ref} is refunded. Nothing can change on it.`);
+    if (r.wiped_at) die(`${r.ref} had no activity for 30 days, so its data was deleted on ${day(r.wiped_at)}. Refund it: node tools/orders.mjs refund ${r.ref}`);
+  };
 
   switch (cmd) {
     case 'list': {
       const st = args[0];
       if (st && !STATUSES.includes(st)) die('Status must be one of: ' + STATUSES.join(', '));
       const rows = sql(
-        `SELECT ref, status, test, mood, who, photo_count, email_status, consumed_at, created_at FROM orders${st ? ` WHERE status = '${st}'` : ''} ORDER BY created_at DESC LIMIT 200`
+        `SELECT ref, status, test, mood, who, photo_count, email_status, consumed_at, created_at, wiped_at FROM orders${st ? ` WHERE status = '${st}'` : ''} ORDER BY created_at DESC LIMIT 200`
       );
       for (const r of rows) {
         log([r.ref, r.status.padEnd(11), r.test ? 'TEST' : '    ', (r.mood || '-').padEnd(14), (r.who || '-').padEnd(8),
-          `${r.photo_count} photos`, `mail:${r.email_status}`, r.consumed_at ? 'consumed' : 'NOT-CONSUMED', day(r.created_at)].join('  '));
+          `${r.photo_count} photos`, `mail:${r.email_status}`, r.consumed_at ? 'consumed' : 'NOT-CONSUMED', day(r.created_at), r.wiped_at ? 'DATA-DELETED' : ''].join('  ').trimEnd());
       }
       if (!dry && !rows.length) log('No orders.');
       break;
@@ -86,7 +98,10 @@ export function main(argv, io) {
       const ref = refArg();
       const r = one(ref);
       const keys = JSON.parse(r.photo_keys);
-      const dir = resolve(args[1] || join('orders-photos', ref));
+      // Never inside a git repo: this repo is public and its root is the live site.
+      const dir = resolve(args[1] || join(io.home || homedir(), 'NxtDuo-orders', ref));
+      const repo = gitRepoAbove(dir);
+      if (repo) die(`${dir} is inside the git repo ${repo}. Buyers' photos must stay out of git. Use a folder outside it (default ~/NxtDuo-orders/${ref}).`);
       if (!keys.length && !dry) die(r.photos_deleted_at ? `Photos were deleted on ${day(r.photos_deleted_at)}.` : 'This order has no photos.');
       if (!dry) mkdirSync(dir, { recursive: true });
       for (const k of keys) io.r2get(k, join(dir, k.split('/').pop()));
@@ -107,7 +122,7 @@ export function main(argv, io) {
       if (r.preview_key && r.preview_key !== key) io.r2del(r.preview_key);
       io.r2put(key, resolve(file), VIDEO[ext]);
       const now = io.now();
-      sql(`UPDATE orders SET preview_key = '${key}', preview_uploaded_at = ${now}, updated_at = ${now} WHERE ref = '${ref}'`);
+      sql(`UPDATE orders SET preview_key = '${key}', preview_uploaded_at = ${now}, activity_at = ${now}, updated_at = ${now} WHERE ref = '${ref}'`);
       log(`Preview stored in the order folder (${key}). It is deleted with the photos.`);
       log(`Send it to the buyer, then: node tools/orders.mjs status ${ref} first_look`);
       break;
@@ -125,7 +140,7 @@ export function main(argv, io) {
       const key = `orders/${ref}/pack.zip`;
       const now = io.now();
       io.r2put(key, resolve(file), 'application/zip');
-      sql(`UPDATE orders SET pack_key = '${key}', pack_sha256 = '${sha}', pack_size = ${buf.length}, pack_uploaded_at = ${now}, pack_deleted_at = NULL, updated_at = ${now} WHERE ref = '${ref}'`);
+      sql(`UPDATE orders SET pack_key = '${key}', pack_sha256 = '${sha}', pack_size = ${buf.length}, pack_uploaded_at = ${now}, pack_deleted_at = NULL, activity_at = ${now}, updated_at = ${now} WHERE ref = '${ref}'`);
       log(`Pack stored for ${ref}, NOT downloadable yet. sha256 ${sha}.`);
       log(`When the buyer says OK after the preview: node tools/orders.mjs status ${ref} ready`);
       break;
@@ -143,7 +158,7 @@ export function main(argv, io) {
         if (st === 'ready' && !r.pack_key) die(`Upload the pack first: node tools/orders.mjs pack ${ref} <file.zip>`);
       }
       const now = io.now();
-      sql(`UPDATE orders SET status = '${st}'${st === 'ready' ? `, ready_at = ${now}` : ''}, updated_at = ${now} WHERE ref = '${ref}'`);
+      sql(`UPDATE orders SET status = '${st}'${st === 'ready' ? `, ready_at = ${now}` : ''}, activity_at = ${now}, updated_at = ${now} WHERE ref = '${ref}'`);
       log(st === 'ready' ? `${ref} is now ready. The app can download the pack (sha256 ${r.pack_sha256}).` : `${ref} is now ${st}.`);
       break;
     }
@@ -151,7 +166,7 @@ export function main(argv, io) {
       const ref = refArg();
       const r = one(ref);
       const now = io.now();
-      if (r.wiped_at) {
+      if (r.status === 'refunded' && r.wiped_at) {
         log(`${ref} was already refunded and deleted on ${day(r.wiped_at)}.`);
       } else {
         // 1. Block the download at once. 2. Delete the files. 3. Empty the row. Safe to run again.
@@ -164,9 +179,8 @@ export function main(argv, io) {
       log(`Kept (payment record): ${ref} · Play order ${r.play_order_id || '-'} · ${money(r)} · ordered ${day(r.created_at)} · refunded ${day(r.refunded_at || now)}`);
       log('Now, by hand:');
       log(`  1. Refund the order in Play Console (Order management → ${r.play_order_id || 'search ' + ref}), if not done yet.`);
-      log(`  2. Delete this order's chats and images in ChatGPT.`);
-      log(`  3. Send the thank-you message (reply to the order email for ${ref} in Zoho).`);
-      log(`  4. Then delete the order emails for ${ref} in Zoho, and orders-photos/${ref} on this computer if you downloaded the photos.`);
+      log(`  2. Send the thank-you message (reply to the order email for ${ref} in Zoho).`);
+      HAND_STEPS(ref).forEach((s, i) => log(`  ${i + 3}. ${i ? '' : 'Then: '}${s}`));
       break;
     }
     case 'delete-photos': {

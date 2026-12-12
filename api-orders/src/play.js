@@ -11,10 +11,19 @@
 const API = 'https://androidpublisher.googleapis.com/androidpublisher/v3/applications';
 const SCOPE = 'https://www.googleapis.com/auth/androidpublisher';
 
+// Hosts of this computer only. Anything else (nxtduo.com, *.workers.dev, any other name) is not local.
+export function isLocalHost(hostname) {
+  const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  return h === 'localhost' || h.endsWith('.localhost') || h === '::1' || /^127(\.\d{1,3}){3}$/.test(h);
+}
+
+// hostname: the request host, or '' for a cron run (no request). A cron run can only replay
+// MOCK_VOIDED tokens; it cannot create or accept an order.
 export function playFor(env, hostname) {
   if (env.PLAY_MODE === 'mock') {
-    // Guard: a mock that accepts any token must never run on the real site.
-    if (/(^|\.)nxtduo\.com$/.test(hostname || '')) throw new Error('PLAY_MODE=mock is not allowed on nxtduo.com');
+    // Guard: a mock that accepts any token must never answer a request from a non-local host
+    // (the real site, a workers.dev staging copy, anything).
+    if (hostname !== '' && !isLocalHost(hostname)) throw new Error(`PLAY_MODE=mock is only allowed on localhost, not on ${hostname}`);
     return mockPlay(env);
   }
   return googlePlay(env);

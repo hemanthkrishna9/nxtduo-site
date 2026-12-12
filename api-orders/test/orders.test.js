@@ -90,10 +90,24 @@ describe('POST /orders: Play checks and idempotency', () => {
     expect((await s.app.fetch(new Request(url, { method: 'POST', body: '{}', headers: { 'Content-Type': 'application/json', 'Content-Length': '2' } }), env)).status).toBe(415);
     expect((await s.app.fetch(new Request(url, { method: 'POST', headers: { 'Content-Length': String(20e6), 'Content-Type': 'multipart/form-data; boundary=x' } }), env)).status).toBe(413);
   });
-  it('mock Play is refused on nxtduo.com', async () => {
+  it('mock Play is refused on every non-local host, workers.dev too', async () => {
     const { playFor } = await import('../src/play.js');
-    expect(() => playFor({ PLAY_MODE: 'mock' }, 'nxtduo.com')).toThrow(/not allowed/);
-    expect(() => playFor({ PLAY_MODE: 'mock' }, 'localhost')).not.toThrow();
+    for (const h of ['nxtduo.com', 'www.nxtduo.com', 'nxtduo-api-orders.someone.workers.dev', 'staging.example.com',
+      'localhost.evil.com', '127.0.0.1.nip.io', '10.0.0.5', undefined]) {
+      expect(() => playFor({ PLAY_MODE: 'mock' }, h), String(h)).toThrow(/only allowed on localhost/);
+    }
+    for (const h of ['localhost', 'api.localhost', '127.0.0.1', '[::1]', '']) {
+      expect(() => playFor({ PLAY_MODE: 'mock' }, h), h).not.toThrow();
+    }
+  });
+  it('a POST to a workers.dev host with PLAY_MODE=mock makes no order', async () => {
+    const app = makeApp({ mailer: { async send() {} } }); // real playFor, env PLAY_MODE=mock
+    const req = new Request('http://localhost/x', { method: 'POST', body: brief() });
+    const body = await req.arrayBuffer();
+    const res = await app.fetch(new Request('https://nxtduo-api-orders.x.workers.dev/api/nxtlauncher/orders', {
+      method: 'POST', body, headers: { 'Content-Type': req.headers.get('Content-Type'), 'Content-Length': String(body.byteLength) },
+    }), env);
+    expect(res.status).toBe(500);
   });
 });
 
@@ -125,13 +139,21 @@ describe('GET /orders/{ref} and /pack', () => {
     const pretty = (recoveryCode.slice(0, 4) + '-' + recoveryCode.slice(4)).toLowerCase();
     expect((await get(s.app, ref.toLowerCase(), pretty)).status).toBe(200);
   });
-  it('rate limits wrong codes per order, even from many IPs', async () => {
+  it('wrong codes from many IPs cannot lock the owner out of the order (no per-ref lockout)', async () => {
     const s = setup();
     const { ref, recoveryCode } = await order(s);
-    for (let i = 0; i < LIMITS.wrongCodePerRefHour; i++) await get(s.app, ref, 'BBBBBBBB', '10.2.0.' + i);
-    expect((await get(s.app, ref, recoveryCode, '10.2.1.1')).status).toBe(429);
-    s.advance(3600_000);
+    expect(LIMITS.wrongCodePerRefHour).toBeUndefined();
+    for (let i = 0; i < 30; i++) expect((await get(s.app, ref, 'BBBBBBBB', '10.2.0.' + i)).status).toBe(404);
     expect((await get(s.app, ref, recoveryCode, '10.2.1.1')).status).toBe(200);
+  });
+  it('rate limits wrong codes per IP', async () => {
+    const s = setup();
+    const { ref, recoveryCode } = await order(s);
+    for (let i = 0; i < LIMITS.wrongCodePerIpHour; i++) await get(s.app, ref, 'BBBBBBBB', '10.3.0.1');
+    expect((await get(s.app, ref, recoveryCode, '10.3.0.1')).status).toBe(429);
+    expect((await get(s.app, ref, recoveryCode, '10.3.0.2')).status).toBe(200); // the owner on another IP
+    s.advance(3600_000);
+    expect((await get(s.app, ref, recoveryCode, '10.3.0.1')).status).toBe(200);
   });
   it('ready order returns packSha256 and streams the pack with the same sha', async () => {
     const s = setup();

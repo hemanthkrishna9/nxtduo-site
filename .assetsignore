@@ -14,3 +14,5 @@ api-orders
 .worktrees
 .dev.vars
 node_modules
+orders-photos
+NxtDuo-orders
