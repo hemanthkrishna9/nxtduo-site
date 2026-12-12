@@ -2,7 +2,7 @@
 
 export const ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'; // 32 chars, no 0/O/1/I
 export const REF_RE = /^NX-[23456789A-HJ-NP-Z]{4}$/;
-export const STATUSES = ['received', 'in_progress', 'first_look', 'ready', 'refunded'];
+export const STATUSES = ['received', 'in_progress', 'first_look', 'ready', 'refunded', 'closed_no_reply'];
 export const DAY = 24 * 60 * 60 * 1000;
 
 const enc = new TextEncoder();

@@ -114,15 +114,20 @@ describe('daily cron: deletion rules', () => {
       expect((await at(29)._jobs.deletions(env)).unfinished).toBe(0);
       expect((await row(ref)).email).toBe('asha@example.com');
       const done = await at(31)._jobs.deletions(env);
-      expect(done.unfinished).toBe(1);
+      // first_look = preview sent, buyer silent: closed_no_reply, no refund (founder 12 Dec).
+      const closed = status === 'first_look';
+      expect([done.unfinished, done.noReply]).toEqual(closed ? [0, 1] : [1, 0]);
+      expect(done.todo.find((x) => x.ref === ref).why).not.toMatch(/refund/i);
       expect(done.todo.map((x) => x.ref)).toContain(ref);
       const r = await row(ref);
       expect((await env.ORDERS.list({ prefix: `orders/${ref}/` })).objects).toHaveLength(0);
       for (const k of PERSONAL) expect(r[k], k).toBeNull();
-      expect([r.status, r.amount_micros, r.created_at, r.wiped_at]).toEqual([status, 999000000, T0, T0 + 31 * DAY]);
+      expect([r.status, r.amount_micros, r.created_at, r.wiped_at, r.refunded_at])
+        .toEqual([closed ? 'closed_no_reply' : status, 999000000, T0, T0 + 31 * DAY, null]);
       expect(r.play_order_id).toBeTruthy();
       expect(r.purchase_token).toBeTruthy(); // so a later Play refund still finds it
-      expect((await at(32)._jobs.deletions(env)).unfinished).toBe(0); // once only
+      const again = await at(32)._jobs.deletions(env); // once only
+      expect([again.unfinished, again.noReply]).toEqual([0, 0]);
     });
   }
   it('activity (status, preview, pack) restarts the 30 days', async () => {
@@ -133,6 +138,28 @@ describe('daily cron: deletion rules', () => {
     expect((await at(45)._jobs.deletions(env)).unfinished).toBe(0);
     expect((await row(ref)).email).toBe('asha@example.com');
     expect((await at(51)._jobs.deletions(env)).unfinished).toBe(1);
+  });
+  it('closed_no_reply: the operator email lists the hand steps and never says "refund"', async () => {
+    const s = setup({ now: T0 });
+    const ref = await newOrder(s);
+    await env.DB.prepare(`UPDATE orders SET status = 'first_look' WHERE ref = ?`).bind(ref).run();
+    const mails = [];
+    await makeApp({ play: mockPlay(), mailer: { async send(m) { mails.push(m); } }, now: () => T0 + 31 * DAY })._jobs.daily(env);
+    const m = mails.find((x) => x.subject.startsWith('Order clean-up'));
+    expect(m.text).toContain(`${ref} (no reply 30 days after the preview; order closed (closed_no_reply), data deleted)`);
+    expect(m.text).toContain('Delete the order emails');
+    expect(`${m.subject} ${m.text}`).not.toMatch(/refund/i);
+  });
+  it('a Play refund on a closed_no_reply order still marks it refunded', async () => {
+    const s = setup({ now: T0 });
+    const tok = token();
+    const ref = await newOrder(s, { purchaseToken: tok });
+    await env.DB.prepare(`UPDATE orders SET status = 'first_look' WHERE ref = ?`).bind(ref).run();
+    await makeApp({ play: mockPlay(), mailer: { async send() {} }, now: () => T0 + 31 * DAY })._jobs.deletions(env);
+    expect((await row(ref)).status).toBe('closed_no_reply');
+    const app = makeApp({ play: mockPlay({ MOCK_VOIDED: tok }), mailer: { async send() {} }, now: () => T0 + 40 * DAY });
+    expect(await app._jobs.refunds(env)).toEqual([ref]);
+    expect((await row(ref)).status).toBe('refunded');
   });
   it('a wiped unfinished order sends no order email on retry', async () => {
     const s = setup({ now: T0, mailFails: true });

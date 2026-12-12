@@ -6,12 +6,13 @@
 // Cron: email/consume/amount retries (hourly); Play refunds, deletion rules, orphan sweep and the
 // operator clean-up email (daily).
 // Status: received -> in_progress -> first_look (preview video sent) -> ready (buyer said OK; pack
-// downloadable) or refunded (tools/orders.mjs refund or a Play refund wipes the order at once, see wipe.js).
+// downloadable) or refunded (tools/orders.mjs refund or a Play refund wipes the order at once, see wipe.js)
+// or closed_no_reply (first_look, buyer silent for 30 days: data wiped, no refund; founder 12 Dec).
 import { json, newRef, recoveryCodeFor, recoveryHash, normalizeCode, ipKey, timingSafeEqualHex, REF_RE, DAY } from './util.js';
 import { validateOrder, MAX_BODY_BYTES } from './validate.js';
 import { playFor } from './play.js';
 import { mailerFor, buildOrderEmail } from './mail.js';
-import { WIPE_SET, UNFINISHED_WIPE_SET, UNFINISHED_DAYS, HAND_STEPS, orderFiles } from './wipe.js';
+import { WIPE_SET, UNFINISHED_WIPE_SET, NO_REPLY_WIPE_SET, UNFINISHED_DAYS, HAND_STEPS, orderFiles } from './wipe.js';
 
 const PREFIX = '/api/nxtlauncher';
 export const LIMITS = {
@@ -215,6 +216,7 @@ export function makeApp(deps = {}) {
     if (!wantPack) return json({ status: o.status, ...(packReady ? { packSha256: o.pack_sha256 } : {}) });
 
     if (o.status === 'refunded') return json({ error: 'refunded' }, 410);
+    if (o.status === 'closed_no_reply') return json({ error: 'closed_no_reply' }, 410);
     if (o.status !== 'ready' || !o.pack_key) return json({ error: 'not_ready' }, 409);
     if (o.pack_deleted_at) return json({ error: 'pack_expired' }, 410);
     const obj = await env.ORDERS.get(o.pack_key);
@@ -271,7 +273,7 @@ export function makeApp(deps = {}) {
 
   async function deletions(env) {
     const t = now();
-    const done = { photos: 0, packs: 0, wiped: 0, unfinished: 0, personal: 0, orphans: 0, todo: [] };
+    const done = { photos: 0, packs: 0, wiped: 0, unfinished: 0, noReply: 0, personal: 0, orphans: 0, todo: [] };
     // Photos and the preview video (it shows the photos): 30 days after ready.
     const ph = await env.DB.prepare(
       `SELECT ref, photo_keys, preview_key FROM orders WHERE photos_deleted_at IS NULL
@@ -301,13 +303,20 @@ export function makeApp(deps = {}) {
       done.todo.push({ ref: r.ref, why: 'refunded; data deleted' });
     }
     // Unfinished orders: no activity (created, status, preview, pack) for 30 days. Everything but
-    // the payment record is deleted; the status and purchase token stay.
+    // the payment record is deleted; the purchase token stays. first_look = preview sent and the buyer
+    // did not reply: closed_no_reply, no refund (founder 12 Dec). received / in_progress keep their status.
     const stale = await env.DB.prepare(
-      `SELECT ref FROM orders WHERE status IN ('received','in_progress','first_look') AND wiped_at IS NULL
+      `SELECT ref, status FROM orders WHERE status IN ('received','in_progress','first_look') AND wiped_at IS NULL
          AND COALESCE(activity_at, created_at) < ?`
     ).bind(t - UNFINISHED_DAYS * DAY).all();
     for (const r of stale.results) {
       await deletePrefix(env, `orders/${r.ref}/`);
+      if (r.status === 'first_look') {
+        await env.DB.prepare(`UPDATE orders SET ${NO_REPLY_WIPE_SET} WHERE ref = ?2`).bind(t, r.ref).run();
+        done.noReply++;
+        done.todo.push({ ref: r.ref, why: `no reply ${UNFINISHED_DAYS} days after the preview; order closed (closed_no_reply), data deleted` });
+        continue;
+      }
       await env.DB.prepare(`UPDATE orders SET ${UNFINISHED_WIPE_SET} WHERE ref = ?2`).bind(t, r.ref).run();
       done.unfinished++;
       done.todo.push({ ref: r.ref, why: `unfinished, no activity for ${UNFINISHED_DAYS} days; data deleted, order not delivered` });

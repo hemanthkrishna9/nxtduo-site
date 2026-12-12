@@ -192,6 +192,24 @@ describe('GET /orders/{ref} and /pack', () => {
     expect([r.name, r.email, r.mobile, r.idea, r.purchase_token]).toEqual([null, null, null, null, null]);
     expect([r.play_order_id, r.amount_micros, r.currency]).toEqual([expect.stringMatching(/^GPA\./), 999000000, 'INR']);
   });
+  it('silent buyer (founder 12 Dec): first_look, no reply for 30 days -> GET closed_no_reply, pack 410, no refund', async () => {
+    const s = setup();
+    const { ref, recoveryCode } = await order(s);
+    await makeReady(ref);
+    await env.ORDERS.put(`orders/${ref}/preview.mp4`, 'video');
+    await env.DB.prepare(`UPDATE orders SET status='first_look', ready_at=NULL, preview_key=?, activity_at=? WHERE ref=?`)
+      .bind(`orders/${ref}/preview.mp4`, Date.now(), ref).run();
+    expect(await (await get(s.app, ref, recoveryCode)).json()).toEqual({ status: 'first_look' });
+    const done = await makeApp({ play: mockPlay(), mailer: { async send() {} }, now: () => Date.now() + 31 * 86400000 })._jobs.deletions(env);
+    expect(done.todo.find((x) => x.ref === ref).why).toMatch(/closed_no_reply/);
+    expect(await (await get(s.app, ref, recoveryCode)).json()).toEqual({ status: 'closed_no_reply' });
+    const res = await get(s.app, ref + '/pack', recoveryCode);
+    expect([res.status, (await res.json()).error]).toEqual([410, 'closed_no_reply']);
+    const r = await row(ref);
+    expect(r.refunded_at).toBeNull();
+    expect(r.purchase_token).toBeTruthy();
+    expect((await env.ORDERS.list({ prefix: `orders/${ref}/` })).objects).toHaveLength(0);
+  });
   it('refunded order blocks the pack', async () => {
     const s = setup();
     const { ref, recoveryCode } = await order(s);

@@ -8,7 +8,7 @@ import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { main, AdminError, gitRepoAbove } from '../../tools/orders.mjs';
-import { UNFINISHED_WIPE_SET } from '../src/wipe.js';
+import { UNFINISHED_WIPE_SET, NO_REPLY_WIPE_SET } from '../src/wipe.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MIG = join(HERE, '..', 'migrations');
@@ -178,6 +178,32 @@ test('a wiped unfinished order: no more work on it, but refund still works', () 
   assert.equal(w.row().status, 'refunded');
 });
 
+test('closed_no_reply (silent buyer): set only by the cron, no more work, messages never say "refund"', () => {
+  const w = world();
+  assert.throws(() => w.run('status', 'NX-AB23', 'closed_no_reply'), /only by the daily clean-up/);
+  w.db.exec(`UPDATE orders SET status = 'first_look' WHERE ref = 'NX-AB23'`);
+  w.db.exec(`UPDATE orders SET ${NO_REPLY_WIPE_SET.replace(/\?1/g, String(T))} WHERE ref = 'NX-AB23'`);
+  assert.equal(w.row().status, 'closed_no_reply');
+  assert.equal(w.row().refunded_at, null);
+  for (const argv of [['status', 'NX-AB23', 'ready'], ['preview', 'NX-AB23', MP4], ['pack', 'NX-AB23', PACK]]) {
+    assert.throws(() => w.run(...argv), (e) => /no reply for 30 days after the preview/.test(e.message) && !/refund/i.test(e.message));
+  }
+  assert.match(w.run('list', 'closed_no_reply'), /NX-AB23\s+closed_no_reply/);
+});
+
+test('migration 0004 keeps existing rows and their columns', () => {
+  const db = new DatabaseSync(':memory:');
+  const files = readdirSync(MIG).sort();
+  for (const f of files.filter((x) => x < '0004')) db.exec(readFileSync(join(MIG, f), 'utf8'));
+  db.exec(`INSERT INTO orders (ref, purchase_token, amount_micros, currency, status, recovery_hash, created_at, updated_at, preview_key, activity_at, wiped_at)
+    VALUES ('NX-AB23', 'tok', 999000000, 'INR', 'first_look', 'h', 1, 2, 'orders/NX-AB23/preview.mp4', 3, NULL)`);
+  for (const f of files.filter((x) => x >= '0004')) db.exec(readFileSync(join(MIG, f), 'utf8'));
+  const r = db.prepare(`SELECT * FROM orders`).get();
+  assert.deepEqual([r.amount_micros, r.currency, r.preview_key, r.activity_at, r.status], [999000000, 'INR', 'orders/NX-AB23/preview.mp4', 3, 'first_look']);
+  db.exec(`UPDATE orders SET status = 'closed_no_reply'`);
+  assert.throws(() => db.exec(`UPDATE orders SET status = 'other'`), /CHECK/);
+});
+
 test('privacy page (built HTML) states the rules the code follows', () => {
   const html = readFileSync(join(REPO, 'nxtlauncher', 'privacy', 'index.html'), 'utf8').replace(/\s+/g, ' ');
   assert.match(html, /preview video of it by email or WhatsApp/);
@@ -187,6 +213,8 @@ test('privacy page (built HTML) states the rules the code follows', () => {
   assert.match(html, /contains cut-outs from your photos: 90 days after it is ready/);
   assert.match(html, /not finished and nothing happens on it for 30 days: everything, except the payment record/);
   assert.match(html, /Google Play refunds an order in another way: everything at once/);
+  // Founder 12 Dec, silent buyer: word for word.
+  assert.match(html, /If we do not hear from you for 30 days after we send the preview, we close the order and delete your photos\./);
   assert.doesNotMatch(html, /everything 30 days after the refund/);
   assert.doesNotMatch(html, /the only outside services are/);
   assert.match(html, /Custom theme orders, and only those, also use Cloudflare, Zoho, OpenAI and WhatsApp/);

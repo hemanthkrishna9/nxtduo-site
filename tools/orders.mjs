@@ -12,6 +12,7 @@
 //   node tools/orders.mjs delete-photos <ref>      delete the photos and the preview video now
 //
 // Order: received -> in_progress -> first_look (preview video sent) -> ready (buyer said OK).
+// No reply for 30 days after the preview: the daily cron closes it as closed_no_reply (data deleted).
 // Flags: --remote  use the real Cloudflare database and bucket (founder only, after setup)
 //        --dry-run print the wrangler commands, change nothing
 import { execFileSync } from 'node:child_process';
@@ -35,7 +36,7 @@ const WRANGLER = join(API_DIR, 'node_modules', '.bin', 'wrangler');
 const DB = 'nxtduo-orders';
 const BUCKET = 'nxtduo-orders';
 const REF_RE = /^NX-[23456789A-HJ-NP-Z]{4}$/;
-const STATUSES = ['received', 'in_progress', 'first_look', 'ready', 'refunded'];
+const STATUSES = ['received', 'in_progress', 'first_look', 'ready', 'refunded', 'closed_no_reply'];
 const VIDEO = { '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm' };
 
 export class AdminError extends Error {}
@@ -72,6 +73,7 @@ export function main(argv, io) {
   }
   const refundedStop = (r) => {
     if (r.status === 'refunded') die(`${r.ref} is refunded. Nothing can change on it.`);
+    if (r.status === 'closed_no_reply') die(`${r.ref} was closed on ${day(r.wiped_at)}: no reply for 30 days after the preview. Its data is deleted. Nothing can change on it.`);
     if (r.wiped_at) die(`${r.ref} had no activity for 30 days, so its data was deleted on ${day(r.wiped_at)}. Refund it: node tools/orders.mjs refund ${r.ref}`);
   };
 
@@ -149,6 +151,7 @@ export function main(argv, io) {
       const ref = refArg();
       const st = args[1];
       if (st === 'refunded') die(`Refunds delete everything at once. Use: node tools/orders.mjs refund ${ref}`);
+      if (st === 'closed_no_reply') die('closed_no_reply is set only by the daily clean-up (no reply for 30 days after the preview).');
       if (!STATUSES.includes(st)) die('Status must be one of: received, in_progress, first_look, ready');
       const r = one(ref);
       if (!dry) {
@@ -194,7 +197,7 @@ export function main(argv, io) {
       break;
     }
     default:
-      log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 17).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
+      log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 18).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
   }
 }
 
