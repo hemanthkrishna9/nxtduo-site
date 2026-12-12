@@ -12,7 +12,10 @@
 //   node tools/orders.mjs delete-photos <ref>      delete the photos and the preview video now
 //
 // Order: received -> in_progress -> first_look (preview video sent) -> ready (buyer said OK).
-// No reply for 30 days after the preview: the daily cron closes it as closed_no_reply (data deleted).
+// Waiting (first_look): original photos deleted 30 days after the preview; preview, pack, contact details stay.
+// No reply for 6 months: the cron emails support@ a to-do to send the closing email from Zoho, then
+// closes the order 7 days later as closed_no_reply (data deleted, no refund).
+// received / in_progress are never closed by the cron; support@ gets alerts on day 7 and day 14.
 // Flags: --remote  use the real Cloudflare database and bucket (founder only, after setup)
 //        --dry-run print the wrangler commands, change nothing
 import { execFileSync } from 'node:child_process';
@@ -73,8 +76,8 @@ export function main(argv, io) {
   }
   const refundedStop = (r) => {
     if (r.status === 'refunded') die(`${r.ref} is refunded. Nothing can change on it.`);
-    if (r.status === 'closed_no_reply') die(`${r.ref} was closed on ${day(r.wiped_at)}: no reply for 30 days after the preview. Its data is deleted. Nothing can change on it.`);
-    if (r.wiped_at) die(`${r.ref} had no activity for 30 days, so its data was deleted on ${day(r.wiped_at)}. Refund it: node tools/orders.mjs refund ${r.ref}`);
+    if (r.status === 'closed_no_reply') die(`${r.ref} was closed on ${day(r.wiped_at)}: no reply for 6 months after the preview. Its data is deleted. Nothing can change on it.`);
+    if (r.wiped_at) die(`${r.ref}: its data was deleted on ${day(r.wiped_at)}. Refund it if needed: node tools/orders.mjs refund ${r.ref}`);
   };
 
   switch (cmd) {
@@ -119,7 +122,8 @@ export function main(argv, io) {
       checkVideo(readFileSync(file), ext);
       const r = one(ref);
       refundedStop(r);
-      if (r.photos_deleted_at) die(`${ref} is finished: its photos were deleted on ${day(r.photos_deleted_at)}.`);
+      // While waiting for the buyer the photos go after 30 days, but a changed preview is still allowed.
+      if (r.status === 'ready' && r.photos_deleted_at) die(`${ref} is finished: its photos were deleted on ${day(r.photos_deleted_at)}.`);
       const key = `orders/${ref}/preview${ext}`;
       if (r.preview_key && r.preview_key !== key) io.r2del(r.preview_key);
       io.r2put(key, resolve(file), VIDEO[ext]);
@@ -151,7 +155,7 @@ export function main(argv, io) {
       const ref = refArg();
       const st = args[1];
       if (st === 'refunded') die(`Refunds delete everything at once. Use: node tools/orders.mjs refund ${ref}`);
-      if (st === 'closed_no_reply') die('closed_no_reply is set only by the daily clean-up (no reply for 30 days after the preview).');
+      if (st === 'closed_no_reply') die('closed_no_reply is set only by the daily clean-up (no reply 6 months after the preview, 7 days after the closing to-do).');
       if (!STATUSES.includes(st)) die('Status must be one of: received, in_progress, first_look, ready');
       const r = one(ref);
       if (!dry) {
@@ -161,7 +165,10 @@ export function main(argv, io) {
         if (st === 'ready' && !r.pack_key) die(`Upload the pack first: node tools/orders.mjs pack ${ref} <file.zip>`);
       }
       const now = io.now();
-      sql(`UPDATE orders SET status = '${st}'${st === 'ready' ? `, ready_at = ${now}` : ''}, activity_at = ${now}, updated_at = ${now} WHERE ref = '${ref}'`);
+      // first_look starts the waiting time (photos 30 days, closing to-do 6 months). Any status change
+      // (the buyer replied, or a new preview) cancels a pending close.
+      const extra = st === 'ready' ? `, ready_at = ${now}` : st === 'first_look' ? `, first_look_at = ${now}` : '';
+      sql(`UPDATE orders SET status = '${st}'${extra}, close_todo_at = NULL, activity_at = ${now}, updated_at = ${now} WHERE ref = '${ref}'`);
       log(st === 'ready' ? `${ref} is now ready. The app can download the pack (sha256 ${r.pack_sha256}).` : `${ref} is now ${st}.`);
       break;
     }
@@ -197,7 +204,7 @@ export function main(argv, io) {
       break;
     }
     default:
-      log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 18).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
+      log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 20).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
   }
 }
 

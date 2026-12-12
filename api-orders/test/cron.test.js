@@ -102,80 +102,174 @@ describe('daily cron: deletion rules', () => {
     expect([r.status, r.refunded_at, r.amount_micros, r.wiped_at]).toEqual(['refunded', T0, 999000000, T0 + DAY]);
     for (const k of PERSONAL) expect(r[k], k).toBeNull();
   });
-  for (const status of ['received', 'in_progress', 'first_look']) {
-    it(`unfinished order (${status}) with no activity for 30 days: data wiped, payment record kept`, async () => {
+});
+
+// Founder decision 12 Dec (final): wait for silent buyers; never auto-close our own delays.
+const clock = (mails = [], fail = false) => (d) =>
+  makeApp({ play: mockPlay(), mailer: { async send(m) { if (fail) throw new Error('smtp down'); mails.push(m); } }, now: () => T0 + d * DAY });
+async function firstLook(ref, at) {
+  await env.ORDERS.put(`orders/${ref}/preview.mp4`, 'video');
+  await env.ORDERS.put(`orders/${ref}/pack.zip`, 'PK');
+  await env.DB.prepare(`UPDATE orders SET status = 'first_look', first_look_at = ?1, activity_at = ?1, preview_key = ?2, pack_key = ?3 WHERE ref = ?4`)
+    .bind(at, `orders/${ref}/preview.mp4`, `orders/${ref}/pack.zip`, ref).run();
+}
+const SIX_MONTHS = Date.UTC(2027, 5, 12) - T0; // 12 Dec 2026 -> 12 Jun 2027
+
+describe('daily cron: our-side delays (received / in_progress)', () => {
+  for (const status of ['received', 'in_progress']) {
+    it(`${status}: never closed or wiped; one alert on day 7 (theme due) and one on day 14 (finish or refund)`, async () => {
       const s = setup({ now: T0 });
       const ref = await newOrder(s);
-      await env.ORDERS.put(`orders/${ref}/preview.mp4`, 'video');
-      await env.ORDERS.put(`orders/${ref}/pack.zip`, 'PK');
-      await env.DB.prepare(`UPDATE orders SET status = ?, preview_key = ?, pack_key = ? WHERE ref = ?`)
-        .bind(status, `orders/${ref}/preview.mp4`, `orders/${ref}/pack.zip`, ref).run();
-      const at = (d) => makeApp({ play: mockPlay(), mailer: { async send() {} }, now: () => T0 + d * DAY });
-      expect((await at(29)._jobs.deletions(env)).unfinished).toBe(0);
-      expect((await row(ref)).email).toBe('asha@example.com');
-      const done = await at(31)._jobs.deletions(env);
-      // first_look = preview sent, buyer silent: closed_no_reply, no refund (founder 12 Dec).
-      const closed = status === 'first_look';
-      expect([done.unfinished, done.noReply]).toEqual(closed ? [0, 1] : [1, 0]);
-      expect(done.todo.find((x) => x.ref === ref).why).not.toMatch(/refund/i);
-      expect(done.todo.map((x) => x.ref)).toContain(ref);
+      await env.DB.prepare('UPDATE orders SET status = ? WHERE ref = ?').bind(status, ref).run();
+      const mails = [];
+      const at = clock(mails);
+      const alerts = () => mails.filter((m) => m.subject.startsWith('Theme orders waiting on us'));
+      await at(6.9)._jobs.daily(env);
+      expect(alerts()).toHaveLength(0);
+      await at(7.1)._jobs.daily(env);
+      expect(alerts()).toHaveLength(1);
+      expect(alerts()[0].text).toContain(`${ref} (${status}, day 7): theme due.`);
+      await at(8)._jobs.daily(env);
+      expect(alerts()).toHaveLength(1); // once only
+      await at(14.1)._jobs.daily(env);
+      expect(alerts()).toHaveLength(2);
+      expect(alerts()[1].text).toContain(`${ref} (${status}, day 14): finish it or refund it (node tools/orders.mjs refund ${ref}).`);
+      for (const d of [15, 60, 400]) await at(d)._jobs.daily(env);
+      expect(alerts()).toHaveLength(2);
       const r = await row(ref);
-      expect((await env.ORDERS.list({ prefix: `orders/${ref}/` })).objects).toHaveLength(0);
-      for (const k of PERSONAL) expect(r[k], k).toBeNull();
-      expect([r.status, r.amount_micros, r.created_at, r.wiped_at, r.refunded_at])
-        .toEqual([closed ? 'closed_no_reply' : status, 999000000, T0, T0 + 31 * DAY, null]);
-      expect(r.play_order_id).toBeTruthy();
-      expect(r.purchase_token).toBeTruthy(); // so a later Play refund still finds it
-      const again = await at(32)._jobs.deletions(env); // once only
-      expect([again.unfinished, again.noReply]).toEqual([0, 0]);
+      expect([r.status, r.wiped_at, r.email]).toEqual([status, null, 'asha@example.com']);
+      expect(await env.ORDERS.get(`orders/${ref}/photo-1.jpg`)).not.toBeNull();
+      expect(mails.map((m) => m.text).join('\n')).not.toMatch(/Asha|asha@|9876543210|beach/i);
     });
   }
-  it('activity (status, preview, pack) restarts the 30 days', async () => {
+  it('first seen after day 14 (cron was down): only the day-14 alert, both marked', async () => {
     const s = setup({ now: T0 });
     const ref = await newOrder(s);
-    await env.DB.prepare(`UPDATE orders SET status = 'in_progress', activity_at = ? WHERE ref = ?`).bind(T0 + 20 * DAY, ref).run();
-    const at = (d) => makeApp({ play: mockPlay(), mailer: { async send() {} }, now: () => T0 + d * DAY });
-    expect((await at(45)._jobs.deletions(env)).unfinished).toBe(0);
-    expect((await row(ref)).email).toBe('asha@example.com');
-    expect((await at(51)._jobs.deletions(env)).unfinished).toBe(1);
-  });
-  it('closed_no_reply: the operator email lists the hand steps and never says "refund"', async () => {
-    const s = setup({ now: T0 });
-    const ref = await newOrder(s);
-    await env.DB.prepare(`UPDATE orders SET status = 'first_look' WHERE ref = ?`).bind(ref).run();
     const mails = [];
-    await makeApp({ play: mockPlay(), mailer: { async send(m) { mails.push(m); } }, now: () => T0 + 31 * DAY })._jobs.daily(env);
+    await clock(mails)(20)._jobs.daily(env);
+    expect(mails).toHaveLength(1);
+    expect(mails[0].text).toContain(`${ref} (received, day 14)`);
+    await clock(mails)(21)._jobs.daily(env);
+    expect(mails).toHaveLength(1);
+  });
+  it('a failed alert email is sent again the next day', async () => {
+    const s = setup({ now: T0 });
+    const ref = await newOrder(s);
+    await clock([], true)(8)._jobs.daily(env);
+    expect((await row(ref)).alert7_at).toBeNull();
+    const mails = [];
+    await clock(mails)(9)._jobs.daily(env);
+    expect(mails[0].text).toContain(`${ref} (received, day 7)`);
+  });
+});
+
+describe('daily cron: waiting for the buyer after the preview (first_look)', () => {
+  it('original photos go 30 days after the preview; preview, pack and contact details stay', async () => {
+    const s = setup({ now: T0 });
+    const ref = await newOrder(s);
+    await firstLook(ref, T0 + 2 * DAY);
+    const mails = [];
+    const at = clock(mails);
+    expect((await at(31.9)._jobs.deletions(env)).previewPhotos).toBe(0);
+    expect(await env.ORDERS.get(`orders/${ref}/photo-1.jpg`)).not.toBeNull();
+    await at(32.1)._jobs.daily(env);
+    expect(await env.ORDERS.get(`orders/${ref}/photo-1.jpg`)).toBeNull();
+    expect(await env.ORDERS.get(`orders/${ref}/photo-2.jpg`)).toBeNull();
+    expect(await env.ORDERS.get(`orders/${ref}/preview.mp4`)).not.toBeNull();
+    expect(await env.ORDERS.get(`orders/${ref}/pack.zip`)).not.toBeNull();
+    const r = await row(ref);
+    expect([r.status, r.photo_keys, r.email, r.name, r.preview_key, r.wiped_at]).toEqual(['first_look', '[]', 'asha@example.com', 'Asha', `orders/${ref}/preview.mp4`, null]);
     const m = mails.find((x) => x.subject.startsWith('Order clean-up'));
-    expect(m.text).toContain(`${ref} (no reply 30 days after the preview; order closed (closed_no_reply), data deleted)`);
+    expect(m.text).toContain(`${ref} (original photos deleted 30 days after the preview; still waiting for the buyer)`);
+    expect(m.text).toContain('Keep the Zoho order emails');
+    expect(m.text).not.toContain('Delete the order emails');
+    // Still waiting at 5 months: nothing else happens.
+    await at(150)._jobs.daily(env);
+    expect((await row(ref)).status).toBe('first_look');
+  });
+  it('6 months after the preview: closing to-do to support@, then closed_no_reply 7 days later, no refund', async () => {
+    const s = setup({ now: T0 });
+    const ref = await newOrder(s);
+    await firstLook(ref, T0);
+    const mails = [];
+    const at = clock(mails);
+    const six = SIX_MONTHS / DAY;
+    await at(six - 0.1)._jobs.daily(env);
+    expect(mails.filter((m) => m.subject.startsWith('Send the closing email'))).toHaveLength(0);
+    await at(six + 0.1)._jobs.daily(env);
+    const todo = mails.filter((m) => m.subject.startsWith('Send the closing email'));
+    expect(todo).toHaveLength(1);
+    expect(todo[0].subject).toBe(`Send the closing email from Zoho: ${ref}`);
+    expect(todo[0].text).toContain('"We did not hear from you, so we are closing this order."');
+    expect(todo[0].text).toContain(`${ref}: preview sent 2026-12-12`);
+    expect(todo[0].text).toContain('On 2027-06-19 the daily clean-up closes these orders as closed_no_reply');
+    expect(todo[0].text).not.toMatch(/Asha|asha@|9876543210|beach/i);
+    expect((await row(ref)).close_todo_at).toBe(T0 + (six + 0.1) * DAY);
+    await at(six + 1)._jobs.daily(env);
+    expect(mails.filter((m) => m.subject.startsWith('Send the closing email'))).toHaveLength(1); // once only
+    expect((await at(six + 7)._jobs.deletions(env)).closed).toBe(0); // not yet 7 days
+    expect((await row(ref)).email).toBe('asha@example.com');
+    mails.length = 0;
+    await at(six + 7.2)._jobs.daily(env);
+    const r = await row(ref);
+    expect([r.status, r.refunded_at, r.amount_micros]).toEqual(['closed_no_reply', null, 999000000]);
+    expect(r.purchase_token).toBeTruthy(); // a later Play refund still finds it
+    for (const k of PERSONAL) expect(r[k], k).toBeNull();
+    expect((await env.ORDERS.list({ prefix: `orders/${ref}/` })).objects).toHaveLength(0);
+    const m = mails.find((x) => x.subject.startsWith('Order clean-up'));
+    expect(m.text).toContain(`${ref} (no reply 6 months after the preview; order closed (closed_no_reply), data deleted)`);
     expect(m.text).toContain('Delete the order emails');
     expect(`${m.subject} ${m.text}`).not.toMatch(/refund/i);
+  });
+  it('the buyer replies within the 7 days (status changed): the order is not closed', async () => {
+    const s = setup({ now: T0 });
+    const ref = await newOrder(s);
+    await firstLook(ref, T0);
+    const at = clock();
+    const six = SIX_MONTHS / DAY;
+    await at(six + 0.1)._jobs.daily(env);
+    // What `tools/orders.mjs status <ref> ready` does to these columns.
+    await env.DB.prepare(`UPDATE orders SET status = 'ready', ready_at = ?1, close_todo_at = NULL WHERE ref = ?2`).bind(T0 + (six + 2) * DAY, ref).run();
+    await at(six + 8)._jobs.daily(env);
+    const r = await row(ref);
+    expect([r.status, r.wiped_at]).toEqual(['ready', null]);
+    expect(await env.ORDERS.get(`orders/${ref}/pack.zip`)).not.toBeNull();
+  });
+  it('a failed closing to-do email does not start the 7 days; it is sent the next day', async () => {
+    const s = setup({ now: T0 });
+    const ref = await newOrder(s);
+    await firstLook(ref, T0);
+    const six = SIX_MONTHS / DAY;
+    await clock([], true)(six + 0.1)._jobs.daily(env);
+    expect((await row(ref)).close_todo_at).toBeNull();
+    await clock()(six + 30)._jobs.deletions(env);
+    expect((await row(ref)).status).toBe('first_look'); // never closed without the to-do
+    const mails = [];
+    await clock(mails)(six + 31)._jobs.daily(env);
+    expect(mails.some((m) => m.subject === `Send the closing email from Zoho: ${ref}`)).toBe(true);
+  });
+  it('preview photos gone early, then ready: the preview still goes 30 days after ready', async () => {
+    const s = setup({ now: T0 });
+    const ref = await newOrder(s);
+    await firstLook(ref, T0);
+    await clock()(31)._jobs.deletions(env);
+    await env.DB.prepare(`UPDATE orders SET status = 'ready', ready_at = ? WHERE ref = ?`).bind(T0 + 40 * DAY, ref).run();
+    await clock()(69)._jobs.deletions(env);
+    expect(await env.ORDERS.get(`orders/${ref}/preview.mp4`)).not.toBeNull();
+    expect((await clock()(71)._jobs.deletions(env)).photos).toBe(1);
+    expect(await env.ORDERS.get(`orders/${ref}/preview.mp4`)).toBeNull();
+    expect(await env.ORDERS.get(`orders/${ref}/pack.zip`)).not.toBeNull();
+    expect((await row(ref)).photos_deleted_at).toBe(T0 + 31 * DAY); // first deletion date kept
   });
   it('a Play refund on a closed_no_reply order still marks it refunded', async () => {
     const s = setup({ now: T0 });
     const tok = token();
     const ref = await newOrder(s, { purchaseToken: tok });
-    await env.DB.prepare(`UPDATE orders SET status = 'first_look' WHERE ref = ?`).bind(ref).run();
-    await makeApp({ play: mockPlay(), mailer: { async send() {} }, now: () => T0 + 31 * DAY })._jobs.deletions(env);
+    await firstLook(ref, T0);
+    await env.DB.prepare(`UPDATE orders SET close_todo_at = ? WHERE ref = ?`).bind(T0 + 180 * DAY, ref).run();
+    await clock()(188)._jobs.deletions(env);
     expect((await row(ref)).status).toBe('closed_no_reply');
-    const app = makeApp({ play: mockPlay({ MOCK_VOIDED: tok }), mailer: { async send() {} }, now: () => T0 + 40 * DAY });
-    expect(await app._jobs.refunds(env)).toEqual([ref]);
-    expect((await row(ref)).status).toBe('refunded');
-  });
-  it('a wiped unfinished order sends no order email on retry', async () => {
-    const s = setup({ now: T0, mailFails: true });
-    const ref = await newOrder(s);
-    expect((await row(ref)).email_status).toBe('pending');
-    const mails = [];
-    await makeApp({ play: mockPlay(), mailer: { async send() {} }, now: () => T0 + 31 * DAY })._jobs.deletions(env);
-    await makeApp({ play: mockPlay(), mailer: { async send(m) { mails.push(m); } }, now: () => T0 + 31 * DAY })._jobs.retries(env);
-    expect(mails).toHaveLength(0);
-  });
-  it('a Play refund on a wiped unfinished order still marks it refunded', async () => {
-    const s = setup({ now: T0 });
-    const tok = token();
-    const ref = await newOrder(s, { purchaseToken: tok });
-    await makeApp({ play: mockPlay(), mailer: { async send() {} }, now: () => T0 + 31 * DAY })._jobs.deletions(env);
-    const app = makeApp({ play: mockPlay({ MOCK_VOIDED: tok }), mailer: { async send() {} }, now: () => T0 + 40 * DAY });
+    const app = makeApp({ play: mockPlay({ MOCK_VOIDED: tok }), mailer: { async send() {} }, now: () => T0 + 190 * DAY });
     expect(await app._jobs.refunds(env)).toEqual([ref]);
     expect((await row(ref)).status).toBe('refunded');
   });

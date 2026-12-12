@@ -8,7 +8,7 @@ import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { main, AdminError, gitRepoAbove } from '../../tools/orders.mjs';
-import { UNFINISHED_WIPE_SET, NO_REPLY_WIPE_SET } from '../src/wipe.js';
+import { NO_REPLY_WIPE_SET } from '../src/wipe.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MIG = join(HERE, '..', 'migrations');
@@ -167,15 +167,26 @@ test('activity: status, preview and pack set activity_at', () => {
   assert.equal(w.row().activity_at, T + 3 * 86400000);
 });
 
-test('a wiped unfinished order: no more work on it, but refund still works', () => {
+test('status first_look starts the wait (first_look_at); any status change cancels a pending close', () => {
   const w = world();
-  w.db.exec(`UPDATE orders SET ${UNFINISHED_WIPE_SET.replace(/\?1/g, String(T))} WHERE ref = 'NX-AB23'`);
-  assert.equal(w.row().status, 'in_progress');
-  assert.throws(() => w.run('status', 'NX-AB23', 'first_look'), /no activity for 30 days/);
-  assert.throws(() => w.run('preview', 'NX-AB23', MP4), /no activity for 30 days/);
-  assert.match(w.run('list'), /DATA-DELETED/);
-  assert.match(w.run('refund', 'NX-AB23'), /NX-AB23 refunded/);
-  assert.equal(w.row().status, 'refunded');
+  w.run('preview', 'NX-AB23', MP4);
+  w.run2({ now: () => T + 3 * 86400000 }, 'status', 'NX-AB23', 'first_look');
+  assert.equal(w.row().first_look_at, T + 3 * 86400000);
+  w.db.exec(`UPDATE orders SET close_todo_at = ${T + 200 * 86400000} WHERE ref = 'NX-AB23'`);
+  w.run2({ now: () => T + 201 * 86400000 }, 'status', 'NX-AB23', 'in_progress');
+  assert.equal(w.row().close_todo_at, null);
+  assert.equal(w.row().first_look_at, T + 3 * 86400000);
+  w.db.exec(`UPDATE orders SET close_todo_at = 1 WHERE ref = 'NX-AB23'`);
+  w.run2({ now: () => T + 202 * 86400000 }, 'status', 'NX-AB23', 'first_look'); // a new preview restarts the wait
+  assert.deepEqual([w.row().first_look_at, w.row().close_todo_at], [T + 202 * 86400000, null]);
+});
+
+test('waiting for the buyer: photos deleted after 30 days, a changed preview can still be uploaded', () => {
+  const w = world();
+  w.db.exec(`UPDATE orders SET status = 'first_look', photo_keys = '[]', photos_deleted_at = ${T} WHERE ref = 'NX-AB23'`);
+  assert.match(w.run('preview', 'NX-AB23', MP4), /Preview stored/);
+  w.db.exec(`UPDATE orders SET status = 'ready' WHERE ref = 'NX-AB23'`);
+  assert.throws(() => w.run('preview', 'NX-AB23', MP4), /is finished/);
 });
 
 test('closed_no_reply (silent buyer): set only by the cron, no more work, messages never say "refund"', () => {
@@ -186,7 +197,7 @@ test('closed_no_reply (silent buyer): set only by the cron, no more work, messag
   assert.equal(w.row().status, 'closed_no_reply');
   assert.equal(w.row().refunded_at, null);
   for (const argv of [['status', 'NX-AB23', 'ready'], ['preview', 'NX-AB23', MP4], ['pack', 'NX-AB23', PACK]]) {
-    assert.throws(() => w.run(...argv), (e) => /no reply for 30 days after the preview/.test(e.message) && !/refund/i.test(e.message));
+    assert.throws(() => w.run(...argv), (e) => /no reply for 6 months after the preview/.test(e.message) && !/refund/i.test(e.message));
   }
   assert.match(w.run('list', 'closed_no_reply'), /NX-AB23\s+closed_no_reply/);
 });
@@ -204,6 +215,20 @@ test('migration 0004 keeps existing rows and their columns', () => {
   assert.throws(() => db.exec(`UPDATE orders SET status = 'other'`), /CHECK/);
 });
 
+test('migration 0005 backfills first_look_at for orders already waiting', () => {
+  const db = new DatabaseSync(':memory:');
+  const files = readdirSync(MIG).sort();
+  for (const f of files.filter((x) => x < '0005')) db.exec(readFileSync(join(MIG, f), 'utf8'));
+  db.exec(`INSERT INTO orders (ref, purchase_token, status, recovery_hash, created_at, updated_at, activity_at)
+    VALUES ('NX-AB23', 't1', 'first_look', 'h', 1, 2, 3), ('NX-AB24', 't2', 'in_progress', 'h', 1, 2, 3)`);
+  for (const f of files.filter((x) => x >= '0005')) db.exec(readFileSync(join(MIG, f), 'utf8'));
+  const rows = db.prepare(`SELECT ref, first_look_at, close_todo_at, alert7_at, alert14_at FROM orders ORDER BY ref`).all().map((r) => ({ ...r }));
+  assert.deepEqual(rows, [
+    { ref: 'NX-AB23', first_look_at: 3, close_todo_at: null, alert7_at: null, alert14_at: null },
+    { ref: 'NX-AB24', first_look_at: null, close_todo_at: null, alert7_at: null, alert14_at: null },
+  ]);
+});
+
 test('privacy page (built HTML) states the rules the code follows', () => {
   const html = readFileSync(join(REPO, 'nxtlauncher', 'privacy', 'index.html'), 'utf8').replace(/\s+/g, ' ');
   assert.match(html, /preview video of it by email or WhatsApp/);
@@ -211,10 +236,15 @@ test('privacy page (built HTML) states the rules the code follows', () => {
   assert.match(html, /Zoho \(our email/);
   assert.match(html, /order emails in our mailbox[^<]*30 days after your theme is ready/);
   assert.match(html, /contains cut-outs from your photos: 90 days after it is ready/);
-  assert.match(html, /not finished and nothing happens on it for 30 days: everything, except the payment record/);
   assert.match(html, /Google Play refunds an order in another way: everything at once/);
-  // Founder 12 Dec, silent buyer: word for word.
-  assert.match(html, /If we do not hear from you for 30 days after we send the preview, we close the order and delete your photos\./);
+  // Founder 12 Dec (final): wait; photos 30 days after the preview; close 6 months + 7 days, no refund.
+  assert.doesNotMatch(html, /for 30 days after we send the preview, we close the order/);
+  assert.doesNotMatch(html, /nothing happens on it for 30 days/);
+  assert.match(html, /We delete your original photos 30 days after we send the preview, because your theme is already made\./);
+  assert.match(html, /We keep the theme, the preview video and your contact details until we hand over the theme\./);
+  assert.match(html, /6 months after the preview, we email you that we are closing the order\. 7 days later we close it, without a refund, and delete everything except the payment record above\./);
+  assert.match(html, /If you do not reply for 6 months after the preview: everything, except the payment record above, 7 days after we email you/);
+  assert.match(html, /If you do not reply to the preview for 6 months, we email you, close the order and delete its data\./);
   assert.doesNotMatch(html, /everything 30 days after the refund/);
   assert.doesNotMatch(html, /the only outside services are/);
   assert.match(html, /Custom theme orders, and only those, also use Cloudflare, Zoho, OpenAI and WhatsApp/);

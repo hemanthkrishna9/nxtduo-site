@@ -24,10 +24,17 @@ The preview video shows the buyer's photos. It stays in `orders/<ref>/` and is d
 (30 days after ready, or at once on refund).
 `photos` saves to `~/NxtDuo-orders/<ref>` and refuses any folder inside a git repo (this repo is public and is the live site).
 
-Daily cron (01:30 UTC): a refund that only Play reports is wiped at once, like `refund`. An unfinished order
-(received / in_progress / first_look) with no activity (created, status, preview, pack) for 30 days is wiped too.
-A first_look order (preview sent, buyer silent) becomes `closed_no_reply`: no refund (founder 12 Dec); the app
-reads that status and the pack route answers 410. received / in_progress keep their status (open founder question). Files under `orders/<ref>/` with no D1 row and older than 1 hour are deleted.
+Daily cron (01:30 UTC), founder decision 12 Dec (final):
+- A refund that only Play reports is wiped at once, like `refund`.
+- Waiting for the buyer (first_look, counted from the last `status <ref> first_look`): the original photos are
+  deleted after 30 days; the preview, pack and contact details stay.
+- No reply 6 months after the preview: support@ gets a to-do "send the closing email from Zoho". 7 days after
+  that email the order becomes `closed_no_reply` (no refund) and everything but the payment record is deleted.
+  Any `status` change (buyer replied, or a new preview) cancels the pending close. The app reads the status;
+  the pack route answers 410.
+- received / in_progress (our side) are never closed or wiped. support@ gets an alert on day 7 ("theme due")
+  and day 14 ("finish it or refund it"), counted from the order date, once each.
+- Files under `orders/<ref>/` with no D1 row and older than 1 hour are deleted.
 After any wipe the cron emails support@ the hand steps (refs only, no personal data).
 Wrong recovery codes are limited per IP (20 an hour); there is no per-order lockout.
 

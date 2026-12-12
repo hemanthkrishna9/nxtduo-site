@@ -7,12 +7,17 @@
 // operator clean-up email (daily).
 // Status: received -> in_progress -> first_look (preview video sent) -> ready (buyer said OK; pack
 // downloadable) or refunded (tools/orders.mjs refund or a Play refund wipes the order at once, see wipe.js)
-// or closed_no_reply (first_look, buyer silent for 30 days: data wiped, no refund; founder 12 Dec).
+// or closed_no_reply (first_look, buyer silent for 6 months after the preview: support@ gets a to-do to
+// send the closing email from Zoho, and 7 days later the order is closed and wiped, no refund; founder 12 Dec).
+// received / in_progress are never closed or wiped by the cron: support@ gets alerts on day 7 and day 14.
 import { json, newRef, recoveryCodeFor, recoveryHash, normalizeCode, ipKey, timingSafeEqualHex, REF_RE, DAY } from './util.js';
 import { validateOrder, MAX_BODY_BYTES } from './validate.js';
 import { playFor } from './play.js';
 import { mailerFor, buildOrderEmail } from './mail.js';
-import { WIPE_SET, UNFINISHED_WIPE_SET, NO_REPLY_WIPE_SET, UNFINISHED_DAYS, HAND_STEPS, orderFiles } from './wipe.js';
+import {
+  WIPE_SET, NO_REPLY_WIPE_SET, HAND_STEPS, PHOTO_HAND_STEPS, orderFiles, monthsBefore, CLOSING_EMAIL,
+  PHOTOS_AFTER_PREVIEW_DAYS, NO_REPLY_MONTHS, CLOSE_AFTER_TODO_DAYS, ALERT_DAYS,
+} from './wipe.js';
 
 const PREFIX = '/api/nxtlauncher';
 export const LIMITS = {
@@ -180,7 +185,7 @@ export function makeApp(deps = {}) {
 
   async function emailOne(env, ref) {
     const o = await env.DB.prepare('SELECT * FROM orders WHERE ref = ?').bind(ref).first();
-    // A wiped order (refund or unfinished): never send its (empty) brief.
+    // A wiped order (refund or closed_no_reply): never send its (empty) brief.
     if (!o || o.email_status === 'sent' || o.status === 'refunded' || o.wiped_at) return true;
     try {
       const { subject, text } = buildOrderEmail(o);
@@ -273,18 +278,31 @@ export function makeApp(deps = {}) {
 
   async function deletions(env) {
     const t = now();
-    const done = { photos: 0, packs: 0, wiped: 0, unfinished: 0, noReply: 0, personal: 0, orphans: 0, todo: [] };
+    const done = { photos: 0, previewPhotos: 0, packs: 0, wiped: 0, closed: 0, personal: 0, orphans: 0, todo: [], closeTodo: [], alerts: [] };
+    // Original photos only: 30 days after the preview was sent, while we wait for the buyer. The preview,
+    // pack and contact details stay until handover or close (founder 12 Dec).
+    const pv = await env.DB.prepare(
+      `SELECT ref, photo_keys FROM orders WHERE status = 'first_look' AND photo_keys != '[]'
+         AND first_look_at IS NOT NULL AND first_look_at < ?`
+    ).bind(t - PHOTOS_AFTER_PREVIEW_DAYS * DAY).all();
+    for (const r of pv.results) {
+      const keys = JSON.parse(r.photo_keys);
+      if (keys.length) await env.ORDERS.delete(keys);
+      await env.DB.prepare(`UPDATE orders SET photos_deleted_at = ?1, photo_keys = '[]', updated_at = ?1 WHERE ref = ?2`).bind(t, r.ref).run();
+      done.previewPhotos++;
+      done.todo.push({ ref: r.ref, why: `original photos deleted ${PHOTOS_AFTER_PREVIEW_DAYS} days after the preview; still waiting for the buyer`, steps: PHOTO_HAND_STEPS });
+    }
     // Photos and the preview video (it shows the photos): 30 days after ready.
     const ph = await env.DB.prepare(
-      `SELECT ref, photo_keys, preview_key FROM orders WHERE photos_deleted_at IS NULL
-         AND (photo_count > 0 OR preview_key IS NOT NULL) AND ready_at IS NOT NULL AND ready_at < ?`
+      `SELECT ref, photo_keys, preview_key FROM orders WHERE (photo_keys != '[]' OR preview_key IS NOT NULL)
+         AND ready_at IS NOT NULL AND ready_at < ?`
     ).bind(t - 30 * DAY).all();
     for (const r of ph.results) {
       const keys = orderFiles({ photo_keys: r.photo_keys, preview_key: r.preview_key });
       if (keys.length) await env.ORDERS.delete(keys);
-      await env.DB.prepare(`UPDATE orders SET photos_deleted_at = ?, photo_keys = '[]', preview_key = NULL, updated_at = ? WHERE ref = ?`).bind(t, t, r.ref).run();
+      await env.DB.prepare(`UPDATE orders SET photos_deleted_at = COALESCE(photos_deleted_at, ?1), photo_keys = '[]', preview_key = NULL, updated_at = ?1 WHERE ref = ?2`).bind(t, r.ref).run();
       done.photos++;
-      done.todo.push({ ref: r.ref, why: 'photos deleted 30 days after ready' });
+      done.todo.push({ ref: r.ref, why: 'photos and preview deleted 30 days after ready' });
     }
     // Pack (it contains cut-outs from the photos): 90 days after ready.
     const pk = await env.DB.prepare(
@@ -302,25 +320,32 @@ export function makeApp(deps = {}) {
       done.wiped++;
       done.todo.push({ ref: r.ref, why: 'refunded; data deleted' });
     }
-    // Unfinished orders: no activity (created, status, preview, pack) for 30 days. Everything but
-    // the payment record is deleted; the purchase token stays. first_look = preview sent and the buyer
-    // did not reply: closed_no_reply, no refund (founder 12 Dec). received / in_progress keep their status.
-    const stale = await env.DB.prepare(
-      `SELECT ref, status FROM orders WHERE status IN ('received','in_progress','first_look') AND wiped_at IS NULL
-         AND COALESCE(activity_at, created_at) < ?`
-    ).bind(t - UNFINISHED_DAYS * DAY).all();
-    for (const r of stale.results) {
+    // Silent buyer, step 2: the closing to-do went to support@ 7+ days ago and the buyer still has not
+    // replied (status is still first_look): closed_no_reply, everything but the payment record deleted.
+    const closing = await env.DB.prepare(
+      `SELECT ref FROM orders WHERE status = 'first_look' AND wiped_at IS NULL
+         AND close_todo_at IS NOT NULL AND close_todo_at < ?`
+    ).bind(t - CLOSE_AFTER_TODO_DAYS * DAY).all();
+    for (const r of closing.results) {
       await deletePrefix(env, `orders/${r.ref}/`);
-      if (r.status === 'first_look') {
-        await env.DB.prepare(`UPDATE orders SET ${NO_REPLY_WIPE_SET} WHERE ref = ?2`).bind(t, r.ref).run();
-        done.noReply++;
-        done.todo.push({ ref: r.ref, why: `no reply ${UNFINISHED_DAYS} days after the preview; order closed (closed_no_reply), data deleted` });
-        continue;
-      }
-      await env.DB.prepare(`UPDATE orders SET ${UNFINISHED_WIPE_SET} WHERE ref = ?2`).bind(t, r.ref).run();
-      done.unfinished++;
-      done.todo.push({ ref: r.ref, why: `unfinished, no activity for ${UNFINISHED_DAYS} days; data deleted, order not delivered` });
+      await env.DB.prepare(`UPDATE orders SET ${NO_REPLY_WIPE_SET} WHERE ref = ?2`).bind(t, r.ref).run();
+      done.closed++;
+      done.todo.push({ ref: r.ref, why: `no reply ${NO_REPLY_MONTHS} months after the preview; order closed (closed_no_reply), data deleted` });
     }
+    // Silent buyer, step 1: 6 months after the preview. The caller emails the to-do and then sets close_todo_at.
+    const silent = await env.DB.prepare(
+      `SELECT ref, first_look_at, test FROM orders WHERE status = 'first_look' AND wiped_at IS NULL
+         AND close_todo_at IS NULL AND first_look_at IS NOT NULL AND first_look_at < ? ORDER BY first_look_at`
+    ).bind(monthsBefore(t, NO_REPLY_MONTHS)).all();
+    done.closeTodo = silent.results;
+    // Our side (received / in_progress): never closed or wiped. Alerts on day 7 and day 14 after the order
+    // came in, once each. The caller emails them and then sets alert7_at / alert14_at.
+    const [d7, d14] = ALERT_DAYS;
+    const late = await env.DB.prepare(
+      `SELECT ref, status, test, created_at, alert7_at, alert14_at FROM orders WHERE status IN ('received','in_progress')
+         AND ((alert7_at IS NULL AND created_at < ?1) OR (alert14_at IS NULL AND created_at < ?2)) ORDER BY created_at`
+    ).bind(t - d7 * DAY, t - d14 * DAY).all();
+    done.alerts = late.results.map((r) => ({ ...r, day: r.created_at < t - d14 * DAY ? d14 : d7 }));
     // Name, email, mobile: 1 year after ready.
     const pers = await env.DB.prepare(
       `UPDATE orders SET name = NULL, email = NULL, mobile = NULL, personal_deleted_at = ?1, updated_at = ?1
@@ -367,9 +392,56 @@ export function makeApp(deps = {}) {
     const text = [
       'The daily clean-up deleted order data in Cloudflare. Now do these by hand:',
       '',
-      ...todo.flatMap(({ ref, why }) => [`${ref} (${why}):`, ...HAND_STEPS(ref).map((s) => '  - ' + s), '']),
+      ...todo.flatMap(({ ref, why, steps }) => [`${ref} (${why}):`, ...(steps || HAND_STEPS)(ref).map((s) => '  - ' + s), '']),
     ].join('\n');
     await getMailer(env).send({ subject: `Order clean-up: ${todo.length} order${todo.length > 1 ? 's' : ''} to finish by hand`, text, id: 'cleanup-' + now() });
+    return true;
+  }
+
+  // Silent buyers, 6 months after the preview. The Worker cannot email buyers, so support@ gets a to-do.
+  // Refs only. The close date is counted from this email, so close_todo_at is set only after it is sent.
+  async function sendClosingTodo(env, rows) {
+    if (!rows.length) return false;
+    const t = now();
+    const ymd = (ms) => new Date(ms).toISOString().slice(0, 10);
+    const refs = rows.map((r) => r.ref);
+    const text = [
+      `No reply for ${NO_REPLY_MONTHS} months after the preview. Send the closing email to each order below from Zoho`,
+      '(reply to its order email) with this text:',
+      '',
+      `  "${CLOSING_EMAIL}"`,
+      '',
+      ...rows.map((r) => `${r.ref}${r.test ? ' (TEST)' : ''}: preview sent ${ymd(r.first_look_at)}`),
+      '',
+      `On ${ymd(t + CLOSE_AFTER_TODO_DAYS * DAY)} the daily clean-up closes these orders as closed_no_reply (no refund) and deletes their data.`,
+      'If a buyer replies before then, change the status and the order stays open:',
+      '  node tools/orders.mjs status <ref> ready   (buyer says OK)   or   status <ref> in_progress   (buyer wants changes)',
+    ].join('\n');
+    await getMailer(env).send({ subject: `Send the closing email from Zoho: ${refs.join(', ')}`, text, id: 'closing-' + t });
+    for (const ref of refs) {
+      await env.DB.prepare(`UPDATE orders SET close_todo_at = ?1, updated_at = ?1 WHERE ref = ?2 AND close_todo_at IS NULL`).bind(t, ref).run();
+    }
+    return true;
+  }
+
+  // Our-side delays (received / in_progress). Never auto-closed; the founder gets alerts on day 7 and 14.
+  async function sendAlerts(env, rows) {
+    if (!rows.length) return false;
+    const t = now();
+    const line = (r) => `${r.ref}${r.test ? ' (TEST)' : ''} (${r.status}, day ${r.day}): ` + (r.day >= ALERT_DAYS[1]
+      ? `finish it or refund it (node tools/orders.mjs refund ${r.ref}).`
+      : 'theme due.');
+    const text = [
+      'These theme orders are waiting on us. The clean-up never closes or deletes them.',
+      '',
+      ...rows.map(line),
+    ].join('\n');
+    const worst = Math.max(...rows.map((r) => r.day));
+    await getMailer(env).send({ subject: `Theme orders waiting on us (day ${worst}): ${rows.map((r) => r.ref).join(', ')}`, text, id: 'alerts-' + t });
+    for (const r of rows) {
+      const set = r.day >= ALERT_DAYS[1] ? 'alert7_at = COALESCE(alert7_at, ?1), alert14_at = ?1' : 'alert7_at = ?1';
+      await env.DB.prepare(`UPDATE orders SET ${set} WHERE ref = ?2`).bind(t, r.ref).run();
+    }
     return true;
   }
 
@@ -378,8 +450,11 @@ export function makeApp(deps = {}) {
     try { refunded = await refunds(env); } catch (err) { console.error('refunds failed', err && err.message); }
     const done = await deletions(env);
     const todo = [...refunded.map((ref) => ({ ref, why: 'refunded by Google Play; data deleted' })), ...done.todo];
-    console.log('refunds wiped', refunded.length, 'deleted', JSON.stringify({ ...done, todo: todo.length }));
+    console.log('refunds wiped', refunded.length, 'deleted', JSON.stringify({ ...done, todo: todo.length, closeTodo: done.closeTodo.length, alerts: done.alerts.length }));
     try { await sendTodo(env, todo); } catch (err) { console.error('clean-up email failed', err && err.message); }
+    // A failed send is retried the next day: nothing is marked until the email goes out.
+    try { await sendClosingTodo(env, done.closeTodo); } catch (err) { console.error('closing to-do email failed', err && err.message); }
+    try { await sendAlerts(env, done.alerts); } catch (err) { console.error('alert email failed', err && err.message); }
     return todo;
   }
 
