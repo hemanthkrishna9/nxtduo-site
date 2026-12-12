@@ -3,11 +3,14 @@
 //   POST /orders               multipart brief + Play purchase token -> 201 {ref, recoveryCode, status}
 //   GET  /orders/{ref}         header X-Recovery-Code -> {status, packSha256?}
 //   GET  /orders/{ref}/pack    header X-Recovery-Code -> zip stream
-// Cron: email/consume retries (hourly); Play refunds + deletion rules (daily).
+// Cron: email/consume/amount retries (hourly); Play refunds + deletion rules (daily).
+// Status: received -> in_progress -> first_look (preview video sent) -> ready (buyer said OK; pack
+// downloadable) or refunded (tools/orders.mjs refund wipes the order at once, see wipe.js).
 import { json, newRef, recoveryCodeFor, recoveryHash, normalizeCode, ipKey, timingSafeEqualHex, REF_RE, DAY } from './util.js';
 import { validateOrder, MAX_BODY_BYTES } from './validate.js';
 import { playFor } from './play.js';
 import { mailerFor, buildOrderEmail } from './mail.js';
+import { WIPE_SET, orderFiles } from './wipe.js';
 
 const PREFIX = '/api/nxtlauncher';
 export const LIMITS = {
@@ -121,8 +124,9 @@ export function makeApp(deps = {}) {
       throw err;
     }
 
-    // Order is saved. Consume and email may fail; the hourly cron retries both.
+    // Order is saved. Consume, amount and email may fail; the hourly cron retries them.
     await consumeOne(env, play, ref, o.purchaseToken);
+    await amountOne(env, play, ref, p.orderId);
     await emailOne(env, ref);
     return created(env, ref, o.purchaseToken, 'received', false);
   }
@@ -152,9 +156,27 @@ export function makeApp(deps = {}) {
     }
   }
 
+  // Amount paid, from Play orders.get "total" (kept in the payment record after a refund).
+  async function amountOne(env, play, ref, orderId) {
+    if (!orderId) return false;
+    try {
+      const ord = await play.getOrder(orderId);
+      const m = ord && ord.total;
+      if (!m || !m.currencyCode) return false;
+      const micros = Number(m.units || 0) * 1e6 + Math.round(Number(m.nanos || 0) / 1000);
+      await env.DB.prepare('UPDATE orders SET amount_micros = ?, currency = ?, updated_at = ? WHERE ref = ?')
+        .bind(micros, m.currencyCode, now(), ref).run();
+      return true;
+    } catch (err) {
+      console.error('order amount failed', ref, err && err.message);
+      return false;
+    }
+  }
+
   async function emailOne(env, ref) {
     const o = await env.DB.prepare('SELECT * FROM orders WHERE ref = ?').bind(ref).first();
-    if (!o || o.email_status === 'sent') return true;
+    // A refunded order is wiped: never send its (empty) brief.
+    if (!o || o.email_status === 'sent' || o.status === 'refunded') return true;
     try {
       const { subject, text } = buildOrderEmail(o);
       await getMailer(env).send({ subject, text, id: ref });
@@ -213,8 +235,12 @@ export function makeApp(deps = {}) {
       `SELECT ref, purchase_token FROM orders WHERE consumed_at IS NULL AND status != 'refunded' AND consume_attempts < ?`
     ).bind(MAX_RETRIES).all();
     for (const r of toConsume.results) await consumeOne(env, play, r.ref, r.purchase_token);
-    const toEmail = await env.DB.prepare(`SELECT ref FROM orders WHERE email_status = 'pending'`).all();
+    const toEmail = await env.DB.prepare(`SELECT ref FROM orders WHERE email_status = 'pending' AND status != 'refunded'`).all();
     for (const r of toEmail.results) await emailOne(env, r.ref);
+    const noAmount = await env.DB.prepare(
+      'SELECT ref, play_order_id FROM orders WHERE amount_micros IS NULL AND play_order_id IS NOT NULL AND created_at > ?'
+    ).bind(now() - 30 * DAY).all();
+    for (const r of noAmount.results) await amountOne(env, play, r.ref, r.play_order_id);
   }
 
   async function refunds(env) {
@@ -231,16 +257,16 @@ export function makeApp(deps = {}) {
 
   async function deletions(env) {
     const t = now();
-    const done = { photos: 0, packs: 0, orders: 0, personal: 0 };
-    // Photos: 30 days after ready or refunded.
+    const done = { photos: 0, packs: 0, wiped: 0, personal: 0 };
+    // Photos and the preview video (it shows the photos): 30 days after ready.
     const ph = await env.DB.prepare(
-      `SELECT ref, photo_keys FROM orders WHERE photo_count > 0 AND photos_deleted_at IS NULL
-         AND ((ready_at IS NOT NULL AND ready_at < ?1) OR (refunded_at IS NOT NULL AND refunded_at < ?1))`
+      `SELECT ref, photo_keys, preview_key FROM orders WHERE photos_deleted_at IS NULL
+         AND (photo_count > 0 OR preview_key IS NOT NULL) AND ready_at IS NOT NULL AND ready_at < ?`
     ).bind(t - 30 * DAY).all();
     for (const r of ph.results) {
-      const keys = JSON.parse(r.photo_keys);
+      const keys = orderFiles({ photo_keys: r.photo_keys, preview_key: r.preview_key });
       if (keys.length) await env.ORDERS.delete(keys);
-      await env.DB.prepare(`UPDATE orders SET photos_deleted_at = ?, photo_keys = '[]', updated_at = ? WHERE ref = ?`).bind(t, t, r.ref).run();
+      await env.DB.prepare(`UPDATE orders SET photos_deleted_at = ?, photo_keys = '[]', preview_key = NULL, updated_at = ? WHERE ref = ?`).bind(t, t, r.ref).run();
       done.photos++;
     }
     // Pack (it contains the photos): 90 days after ready.
@@ -252,14 +278,15 @@ export function makeApp(deps = {}) {
       await env.DB.prepare('UPDATE orders SET pack_deleted_at = ?, updated_at = ? WHERE ref = ?').bind(t, t, r.ref).run();
       done.packs++;
     }
-    // Orders that never finished (refunded, no pack): whole order 30 days after the refund.
-    const dead = await env.DB.prepare(
-      `SELECT ref FROM orders WHERE status = 'refunded' AND pack_uploaded_at IS NULL AND refunded_at < ?`
+    // Refunds Play reported (not wiped by tools/orders.mjs refund): wipe 30 days after the refund,
+    // keeping only the payment record.
+    const old = await env.DB.prepare(
+      `SELECT ref FROM orders WHERE status = 'refunded' AND wiped_at IS NULL AND refunded_at < ?`
     ).bind(t - 30 * DAY).all();
-    for (const r of dead.results) {
+    for (const r of old.results) {
       await deletePrefix(env, `orders/${r.ref}/`);
-      await env.DB.prepare('DELETE FROM orders WHERE ref = ?').bind(r.ref).run();
-      done.orders++;
+      await env.DB.prepare(`UPDATE orders SET ${WIPE_SET} WHERE ref = ?2`).bind(t, r.ref).run();
+      done.wiped++;
     }
     // Name, email, mobile: 1 year after ready.
     const pers = await env.DB.prepare(

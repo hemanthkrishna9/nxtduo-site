@@ -1,0 +1,114 @@
+// tools/orders.mjs against a real SQLite database with the D1 migrations applied,
+// and an in-memory bucket in place of wrangler + R2. Local only.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync, readdirSync, writeFileSync, mkdtempSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { main, AdminError } from '../../tools/orders.mjs';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const MIG = join(HERE, '..', 'migrations');
+const TMP = mkdtempSync(join(tmpdir(), 'orders-admin-'));
+const file = (name, bytes) => { const p = join(TMP, name); writeFileSync(p, bytes); return p; };
+const PACK = file('pack.zip', Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from('plate.webp spec.json')]));
+const MP4 = file('preview.mp4', Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from('ftypmp42 fake video')]));
+const T = Date.UTC(2026, 11, 12);
+
+function world() {
+  const db = new DatabaseSync(':memory:');
+  for (const f of readdirSync(MIG).sort()) db.exec(readFileSync(join(MIG, f), 'utf8'));
+  db.prepare(`INSERT INTO orders (ref, purchase_token, play_order_id, client_order_id, amount_micros, currency, status, mood, idea, who,
+      name, email, mobile, theme_name, consent_given, consent_at, photo_keys, photo_count, app_version, locale, recovery_hash, created_at, updated_at)
+    VALUES ('NX-AB23', 'tok-1', 'GPA.3311', 'GPA.3311', 999000000, 'INR', 'in_progress', 'family', 'Kids on a beach', 'only_me',
+      'Asha', 'asha@example.com', '+919876543210', 'Beach days', 1, ?, ?, 2, '1.0', 'en-IN', 'hash', ?, ?)`)
+    .run(T, JSON.stringify(['orders/NX-AB23/photo-1.jpg', 'orders/NX-AB23/photo-2.jpg']), T, T);
+  const bucket = new Map([['orders/NX-AB23/photo-1.jpg', 'p1'], ['orders/NX-AB23/photo-2.jpg', 'p2']]);
+  const out = [];
+  const io = {
+    dry: false,
+    now: () => T + 86400000,
+    log: (l) => out.push(l),
+    sql: (q) => (/^\s*SELECT/i.test(q) ? db.prepare(q).all().map((r) => ({ ...r })) : (db.prepare(q).run(), [])),
+    r2put: (key, f) => bucket.set(key, readFileSync(f)),
+    r2get: () => {},
+    r2del: (key) => bucket.delete(key),
+  };
+  const run = (...argv) => { out.length = 0; main(argv, io); return out.join('\n'); };
+  const row = () => ({ ...db.prepare(`SELECT * FROM orders WHERE ref = 'NX-AB23'`).get() });
+  return { run, row, bucket };
+}
+
+test('pack upload does not release the pack; only status ready does, after first_look', () => {
+  const w = world();
+  assert.match(w.run('pack', 'NX-AB23', PACK), /NOT downloadable yet/);
+  assert.equal(w.row().status, 'in_progress');
+  assert.equal(w.row().ready_at, null);
+  assert.throws(() => w.run('status', 'NX-AB23', 'ready'), /comes after "first_look"/);
+  assert.throws(() => w.run('status', 'NX-AB23', 'first_look'), /Upload the preview video first/);
+  w.run('preview', 'NX-AB23', MP4);
+  w.run('status', 'NX-AB23', 'first_look');
+  assert.match(w.run('status', 'NX-AB23', 'ready'), /now ready/);
+  assert.equal(w.row().status, 'ready');
+  assert.equal(w.row().ready_at, T + 86400000);
+  // A new pack on a ready order would be downloadable at once: refused.
+  assert.throws(() => w.run('pack', 'NX-AB23', PACK), /status NX-AB23 first_look/);
+});
+
+test('ready needs the pack', () => {
+  const w = world();
+  w.run('preview', 'NX-AB23', MP4);
+  w.run('status', 'NX-AB23', 'first_look');
+  assert.throws(() => w.run('status', 'NX-AB23', 'ready'), /Upload the pack first/);
+});
+
+test('preview video is stored in the order folder and deleted with the photos', () => {
+  const w = world();
+  w.run('preview', 'NX-AB23', MP4);
+  assert.ok(w.bucket.has('orders/NX-AB23/preview.mp4'));
+  assert.equal(w.row().preview_key, 'orders/NX-AB23/preview.mp4');
+  assert.throws(() => w.run('preview', 'NX-AB23', PACK), /must be \.mp4/);
+  assert.throws(() => w.run('preview', 'NX-AB23', file('x.mp4', 'not a video at all')), /Not a mp4 video/);
+  w.run('delete-photos', 'NX-AB23');
+  assert.equal(w.bucket.size, 0);
+  assert.equal(w.row().preview_key, null);
+});
+
+test('refund deletes everything at once and keeps only the payment record', () => {
+  const w = world();
+  w.run('preview', 'NX-AB23', MP4);
+  w.run('pack', 'NX-AB23', PACK);
+  w.run('status', 'NX-AB23', 'first_look');
+  const said = w.run('refund', 'NX-AB23');
+  assert.equal(w.bucket.size, 0, 'photos, pack and preview are gone');
+  const r = w.row();
+  assert.equal(r.status, 'refunded');
+  for (const k of ['purchase_token', 'client_order_id', 'mood', 'idea', 'who', 'theme_name', 'name', 'email', 'mobile',
+    'consent_given', 'consent_at', 'app_version', 'locale', 'pack_key', 'pack_sha256', 'preview_key']) assert.equal(r[k], null, k);
+  assert.equal(r.photo_keys, '[]');
+  assert.equal(r.photo_count, 0);
+  // Kept: ref, Play order number, amount, dates, status.
+  assert.deepEqual([r.ref, r.play_order_id, r.amount_micros, r.currency, r.created_at], ['NX-AB23', 'GPA.3311', 999000000, 'INR', T]);
+  assert.equal(r.refunded_at, T + 86400000);
+  assert.equal(r.wiped_at, T + 86400000);
+  assert.doesNotMatch(JSON.stringify(r), /Asha|asha@|9876543210|beach/i);
+  // Reminders for the operator.
+  assert.match(said, /Play Console/);
+  assert.match(said, /GPA\.3311/);
+  assert.match(said, /999\.00 INR/);
+  assert.match(said, /ChatGPT/);
+  assert.match(said, /thank-you message/);
+  // Running it again is safe; nothing can change on a refunded order.
+  assert.match(w.run('refund', 'NX-AB23'), /already refunded/);
+  assert.throws(() => w.run('status', 'NX-AB23', 'in_progress'), /refunded/);
+  assert.throws(() => w.run('pack', 'NX-AB23', PACK), /refunded/);
+  assert.throws(() => w.run('preview', 'NX-AB23', MP4), /refunded/);
+});
+
+test('status refunded is not a plain status change', () => {
+  const w = world();
+  assert.throws(() => w.run('status', 'NX-AB23', 'refunded'), (e) => e instanceof AdminError && /refund NX-AB23/.test(e.message));
+  assert.equal(w.row().status, 'in_progress');
+});

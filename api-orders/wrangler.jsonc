@@ -21,7 +21,7 @@
   ],
   // Private bucket: no public access, no r2.dev URL, no custom domain.
   "r2_buckets": [{ "binding": "ORDERS", "bucket_name": "nxtduo-orders" }],
-  // Order mail can only go to support@nxtduo.com.
+  // Order mail is sent from and to support@nxtduo.com only (founder 12 Dec). Mail stays on Zoho.
   "send_email": [{ "name": "EMAIL", "destination_address": "support@nxtduo.com" }],
   "triggers": {
     // Hourly: retry unsent emails and unconsumed purchases.
@@ -35,7 +35,7 @@
     "MAIL_MODE": "cloudflare",
     "PACKAGE_NAME": "com.nxtduo.launcher",
     "PRODUCT_ID": "custom_theme",
-    "MAIL_FROM": "orders@nxtduo.com",
+    "MAIL_FROM": "support@nxtduo.com",
     "MAIL_TO": "support@nxtduo.com"
   }
   // Secrets (never in this file): PLAY_SERVICE_ACCOUNT (JSON key), ORDER_SIGNING_KEY (random, 32+ bytes).

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { buildOrderEmail, toMime } from '../src/mail.js';
+import { env } from 'cloudflare:test';
+import { buildOrderEmail, toMime, mailerFor } from '../src/mail.js';
 import { serviceAccountJwt, googlePlay } from '../src/play.js';
 
 describe('email', () => {
@@ -12,10 +13,20 @@ describe('email', () => {
   });
   it('user text cannot add mail headers (body is base64)', () => {
     const m = buildOrderEmail(o);
-    const raw = toMime({ from: 'orders@nxtduo.com', to: 'support@nxtduo.com', subject: m.subject, text: m.text, messageId: 'a@nxtduo.com' });
+    const raw = toMime({ from: 'support@nxtduo.com', to: 'support@nxtduo.com', subject: m.subject, text: m.text, messageId: 'a@nxtduo.com' });
     const head = raw.split('\r\n\r\n')[0];
     expect(head).not.toMatch(/Bcc:/i);
     expect(head).toContain('Content-Transfer-Encoding: base64');
+  });
+});
+
+describe('sender and recipient', () => {
+  it('order mail goes from and to support@nxtduo.com only (wrangler.jsonc vars)', async () => {
+    expect([env.MAIL_FROM, env.MAIL_TO]).toEqual(['support@nxtduo.com', 'support@nxtduo.com']);
+    const sent = [];
+    const fake = { ...env, MAIL_MODE: 'cloudflare', EMAIL: { async send(m) { sent.push(m); } } };
+    await mailerFor(fake).send({ subject: 'New theme order NX-AB23', text: 'x', id: 'NX-AB23' });
+    expect([sent[0].from, sent[0].to]).toEqual(['support@nxtduo.com', 'support@nxtduo.com']);
   });
 });
 
@@ -41,6 +52,7 @@ describe('Google Play client (no network)', () => {
       if (url.includes('voidedpurchases')) return Response.json({ voidedPurchases: [{ purchaseToken: 't1' }] });
       if (url.endsWith(':consume')) return new Response('');
       if (url.includes('/tokens/bad')) return new Response('{}', { status: 400 });
+      if (url.includes('/orders/')) return Response.json({ total: { currencyCode: 'INR', units: '999', nanos: 0 } });
       return Response.json({ purchaseState: 0, consumptionState: 0, purchaseType: 0, orderId: 'GPA.1' });
     };
     const p = googlePlay({ PACKAGE_NAME: 'com.nxtduo.launcher', PRODUCT_ID: 'custom_theme', PLAY_SERVICE_ACCOUNT: JSON.stringify({ client_email: 'a@b', private_key: pkcs8 }) }, fake);
@@ -48,10 +60,12 @@ describe('Google Play client (no network)', () => {
     expect(await p.getPurchase('bad')).toBeNull();
     await p.consume('tok1');
     expect(await p.listVoided(5)).toEqual([{ purchaseToken: 't1' }]);
+    expect((await p.getOrder('GPA.1')).total.units).toBe('999');
     const base = 'https://androidpublisher.googleapis.com/androidpublisher/v3/applications/com.nxtduo.launcher/purchases';
     expect(seen).toContain(`GET ${base}/products/custom_theme/tokens/tok1`);
     expect(seen).toContain(`POST ${base}/products/custom_theme/tokens/tok1:consume`);
     expect(seen.some((x) => x.startsWith(`GET ${base}/voidedpurchases?startTime=5&type=0`))).toBe(true);
+    expect(seen).toContain('GET https://androidpublisher.googleapis.com/androidpublisher/v3/applications/com.nxtduo.launcher/orders/GPA.1');
     expect(seen.filter((x) => x.includes('oauth2'))).toHaveLength(1); // token cached
   });
 });

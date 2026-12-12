@@ -3,6 +3,7 @@ import { describe, it, expect } from 'vitest';
 import { setup, brief, post, get, JPEG, token } from './helpers.js';
 import { makeApp, LIMITS } from '../src/index.js';
 import { mockPlay } from '../src/play.js';
+import { WIPE_SET, orderFiles } from '../src/wipe.js';
 
 const row = (ref) => env.DB.prepare('SELECT * FROM orders WHERE ref = ?').bind(ref).first();
 
@@ -57,6 +58,25 @@ describe('POST /orders: Play checks and idempotency', () => {
     const later = makeApp({ play: { ...mockPlay(), async consume() { throw new Error('x'); }, async getPurchase() { return { purchaseState: 0, consumptionState: 1 }; } }, mailer: { async send() {} } });
     await later._jobs.retries(env);
     expect((await row(ref)).consumed_at).toBeTypeOf('number');
+  });
+  it('stores the amount paid from Play orders.get; the cron retries if Play fails', async () => {
+    const s = setup();
+    const { ref } = await (await post(s.app, brief())).json();
+    expect([(await row(ref)).amount_micros, (await row(ref)).currency]).toEqual([999000000, 'INR']);
+    const failing = makeApp({ play: mockPlay({ MOCK_ORDER_FAIL: '1' }), mailer: { async send() {} } });
+    const r2 = await (await post(failing, brief())).json();
+    expect(r2.ref).toBeTruthy(); // the order is still accepted
+    expect((await row(r2.ref)).amount_micros).toBeNull();
+    await s.app._jobs.retries(env);
+    expect((await row(r2.ref)).amount_micros).toBe(999000000);
+  });
+  it('a refunded order with an unsent email is never emailed', async () => {
+    const failing = setup({ mailFails: true });
+    const { ref } = await (await post(failing.app, brief())).json();
+    await env.DB.prepare(`UPDATE orders SET ${WIPE_SET} WHERE ref = ?2`).bind(Date.now(), ref).run();
+    const ok = setup();
+    await ok.app._jobs.retries(env);
+    expect(ok.mails.some((m) => m.subject.includes(ref))).toBe(false);
   });
   it('rate limits POST per IP', async () => {
     const s = setup();
@@ -124,6 +144,31 @@ describe('GET /orders/{ref} and /pack', () => {
     expect(res.headers.get('Content-Type')).toBe('application/zip');
     const got = [...new Uint8Array(await crypto.subtle.digest('SHA-256', await res.arrayBuffer()))].map((b) => b.toString(16).padStart(2, '0')).join('');
     expect(got).toBe(sha);
+  });
+  it('an uploaded pack is not downloadable before status ready (first_look)', async () => {
+    const s = setup();
+    const { ref, recoveryCode } = await order(s);
+    await makeReady(ref);
+    await env.DB.prepare(`UPDATE orders SET status='first_look', ready_at=NULL WHERE ref=?`).bind(ref).run();
+    expect(await (await get(s.app, ref, recoveryCode)).json()).toEqual({ status: 'first_look' });
+    expect((await get(s.app, ref + '/pack', recoveryCode)).status).toBe(409);
+  });
+  it('after the refund wipe: GET says refunded, pack is 410, no files left', async () => {
+    const s = setup();
+    const { ref, recoveryCode } = await order(s);
+    await makeReady(ref);
+    await env.ORDERS.put(`orders/${ref}/preview.mp4`, 'video');
+    await env.DB.prepare(`UPDATE orders SET preview_key=? WHERE ref=?`).bind(`orders/${ref}/preview.mp4`, ref).run();
+    // What tools/orders.mjs refund does: delete every file, then the shared wipe.
+    await env.ORDERS.delete(orderFiles(await row(ref)));
+    await env.DB.prepare(`UPDATE orders SET ${WIPE_SET} WHERE ref = ?2`).bind(Date.now(), ref).run();
+    expect((await env.ORDERS.list({ prefix: `orders/${ref}/` })).objects).toHaveLength(0);
+    expect(await (await get(s.app, ref, recoveryCode)).json()).toEqual({ status: 'refunded' });
+    const res = await get(s.app, ref + '/pack', recoveryCode);
+    expect([res.status, (await res.json()).error]).toEqual([410, 'refunded']);
+    const r = await row(ref);
+    expect([r.name, r.email, r.mobile, r.idea, r.purchase_token]).toEqual([null, null, null, null, null]);
+    expect([r.play_order_id, r.amount_micros, r.currency]).toEqual([expect.stringMatching(/^GPA\./), 999000000, 'INR']);
   });
   it('refunded order blocks the pack', async () => {
     const s = setup();

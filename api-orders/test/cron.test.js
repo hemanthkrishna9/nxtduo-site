@@ -35,14 +35,19 @@ describe('daily cron: deletion rules', () => {
     const s = setup({ now: T0 });
     const ref = await newOrder(s);
     await addPack(ref, T0);
+    await env.ORDERS.put(`orders/${ref}/preview.mp4`, 'video');
+    await env.DB.prepare('UPDATE orders SET preview_key = ? WHERE ref = ?').bind(`orders/${ref}/preview.mp4`, ref).run();
     const at = (d) => makeApp({ play: mockPlay(), mailer: { async send() {} }, now: () => T0 + d * DAY });
 
     await at(29)._jobs.deletions(env);
     expect(await env.ORDERS.get(`orders/${ref}/photo-1.jpg`)).not.toBeNull();
+    expect(await env.ORDERS.get(`orders/${ref}/preview.mp4`)).not.toBeNull();
 
     await at(31)._jobs.deletions(env);
     expect(await env.ORDERS.get(`orders/${ref}/photo-1.jpg`)).toBeNull();
     expect(await env.ORDERS.get(`orders/${ref}/photo-2.jpg`)).toBeNull();
+    expect(await env.ORDERS.get(`orders/${ref}/preview.mp4`)).toBeNull(); // preview goes with the photos
+    expect((await row(ref)).preview_key).toBeNull();
     expect(await env.ORDERS.get(`orders/${ref}/pack.zip`)).not.toBeNull();
     expect((await row(ref)).photos_deleted_at).toBeTypeOf('number');
 
@@ -55,16 +60,20 @@ describe('daily cron: deletion rules', () => {
     expect([r.name, r.email, r.mobile]).toEqual([null, null, null]);
     expect(r.idea).toBeTruthy(); // the brief itself is kept for the order record
   });
-  it('a refunded order that never got a pack is deleted fully 30 days after the refund', async () => {
+  it('a refund Play reported is wiped 30 days later, keeping only the payment record', async () => {
     const s = setup({ now: T0 });
     const ref = await newOrder(s);
     await env.DB.prepare(`UPDATE orders SET status='refunded', refunded_at=? WHERE ref=?`).bind(T0, ref).run();
     const at = (d) => makeApp({ play: mockPlay(), mailer: { async send() {} }, now: () => T0 + d * DAY });
     await at(29)._jobs.deletions(env);
     expect(await row(ref)).not.toBeNull();
+    expect((await row(ref)).email).toBe('asha@example.com');
     await at(31)._jobs.deletions(env);
-    expect(await row(ref)).toBeNull();
+    const r = await row(ref);
     expect((await env.ORDERS.list({ prefix: `orders/${ref}/` })).objects).toHaveLength(0);
+    expect([r.status, r.refunded_at, r.amount_micros, r.wiped_at]).toEqual(['refunded', T0, 999000000, T0 + 31 * DAY]);
+    expect([r.name, r.email, r.mobile, r.idea, r.mood, r.purchase_token]).toEqual([null, null, null, null, null, null]);
+    expect(r.play_order_id).toBeTruthy();
   });
   it('open orders (not ready, not refunded) are not touched', async () => {
     const s = setup({ now: T0 });

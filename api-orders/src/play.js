@@ -4,6 +4,7 @@
 //   getPurchase(token)  -> { purchaseState, consumptionState, purchaseType?, orderId } | null (unknown token)
 //   consume(token)      -> void, throws on failure
 //   listVoided(sinceMs) -> [{ purchaseToken, orderId, voidedTimeMillis }]
+//   getOrder(orderId)   -> { total: { currencyCode, units, nanos } } | null (orders.get; amount paid)
 //
 // purchaseState: 0 purchased, 1 canceled, 2 pending. purchaseType: 0 = test (license tester).
 
@@ -38,6 +39,11 @@ export function mockPlay(env = {}) {
       this.calls.push(['consume', token]);
       if (token.startsWith('consumefail-')) throw new Error('mock consume failure');
       consumed.add(token);
+    },
+    async getOrder(orderId) {
+      this.calls.push(['order', orderId]);
+      if (env.MOCK_ORDER_FAIL) throw new Error('mock order failure');
+      return { orderId, total: { currencyCode: 'INR', units: '999', nanos: 0 } };
     },
     async listVoided() {
       this.calls.push(['voided']);
@@ -89,6 +95,12 @@ export function googlePlay(env, fetchImpl = fetch) {
     async consume(t) {
       const res = await call('POST', tokenPath(t) + ':consume');
       if (!res.ok) throw new Error('Play consume error ' + res.status);
+    },
+    async getOrder(orderId) {
+      const res = await call('GET', '/orders/' + encodeURIComponent(orderId));
+      if (res.status === 404) return null;
+      if (!res.ok) throw new Error('Play order error ' + res.status);
+      return res.json();
     },
     async listVoided(sinceMs) {
       const out = [];

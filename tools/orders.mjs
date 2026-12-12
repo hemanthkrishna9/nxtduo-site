@@ -2,20 +2,24 @@
 // Admin for NxtLauncher custom theme orders (T-20261212-CT2). No admin web page in v1.
 // Runs wrangler from api-orders/ against the local database and bucket by default.
 //
-//   node tools/orders.mjs list [status]          list orders (newest first)
-//   node tools/orders.mjs show <ref>             one order with the brief
-//   node tools/orders.mjs photos <ref> [dir]     download the photos (default ./orders-photos/<ref>)
-//   node tools/orders.mjs status <ref> <status>  received | in_progress | first_look | ready | refunded
-//   node tools/orders.mjs pack <ref> <file.zip>  upload the theme pack, store its sha256
-//   node tools/orders.mjs delete-photos <ref>    delete the photos now
+//   node tools/orders.mjs list [status]            list orders (newest first)
+//   node tools/orders.mjs show <ref>               one order with the brief
+//   node tools/orders.mjs photos <ref> [dir]       download the photos (default ./orders-photos/<ref>)
+//   node tools/orders.mjs preview <ref> <video>    upload the preview video (mp4, mov or webm) to the order folder
+//   node tools/orders.mjs pack <ref> <file.zip>    upload the theme pack (NOT downloadable until "status ready")
+//   node tools/orders.mjs status <ref> <status>    received | in_progress | first_look | ready
+//   node tools/orders.mjs refund <ref>             refund: delete everything now, keep only the payment record
+//   node tools/orders.mjs delete-photos <ref>      delete the photos and the preview video now
 //
+// Order: received -> in_progress -> first_look (preview video sent) -> ready (buyer said OK).
 // Flags: --remote  use the real Cloudflare database and bucket (founder only, after setup)
 //        --dry-run print the wrangler commands, change nothing
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, mkdirSync, existsSync } from 'node:fs';
-import { join, dirname, resolve } from 'node:path';
+import { readFileSync, mkdirSync, existsSync, realpathSync } from 'node:fs';
+import { join, dirname, resolve, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { WIPE_SET, orderFiles } from '../api-orders/src/wipe.js';
 
 const API_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'api-orders');
 const WRANGLER = join(API_DIR, 'node_modules', '.bin', 'wrangler');
@@ -23,40 +27,12 @@ const DB = 'nxtduo-orders';
 const BUCKET = 'nxtduo-orders';
 const REF_RE = /^NX-[23456789A-HJ-NP-Z]{4}$/;
 const STATUSES = ['received', 'in_progress', 'first_look', 'ready', 'refunded'];
+const VIDEO = { '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm' };
 
-const argv = process.argv.slice(2);
-const remote = argv.includes('--remote');
-const dry = argv.includes('--dry-run');
-const [cmd, ...args] = argv.filter((a) => !a.startsWith('--'));
-const where = remote ? '--remote' : '--local';
-
-function die(msg) {
-  console.error(msg);
-  process.exit(1);
-}
-function wrangler(list) {
-  if (dry) {
-    console.log('wrangler ' + list.map((a) => (/[\s"'*]/.test(a) ? JSON.stringify(a) : a)).join(' '));
-    return '';
-  }
-  return execFileSync(WRANGLER, list, { cwd: API_DIR, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
-}
-// Only validated values (ref, status, numbers, hex) ever go into SQL.
-function sql(q) {
-  const out = wrangler(['d1', 'execute', DB, where, '--json', '--command', q]);
-  return dry ? [] : JSON.parse(out)[0].results;
-}
-function refArg(i = 0) {
-  const ref = String(args[i] || '').toUpperCase();
-  if (!REF_RE.test(ref)) die('Give an order ref like NX-AB23.');
-  return ref;
-}
-function one(ref) {
-  const r = sql(`SELECT * FROM orders WHERE ref = '${ref}'`)[0];
-  if (!r && !dry) die(`No order ${ref}.`);
-  return r || { ref, photo_keys: '[]' };
-}
+export class AdminError extends Error {}
+const die = (msg) => { throw new AdminError(msg); };
 const day = (ms) => (ms ? new Date(ms).toISOString().slice(0, 10) : '-');
+const money = (r) => (r.amount_micros == null ? 'unknown (see Play Console)' : `${(r.amount_micros / 1e6).toFixed(2)} ${r.currency}`);
 
 // A theme pack must be a zip with plate.webp and spec.json (CT1 step 10).
 function checkPack(buf) {
@@ -64,77 +40,182 @@ function checkPack(buf) {
   const s = buf.toString('latin1');
   for (const f of ['plate.webp', 'spec.json']) if (!s.includes(f)) die(`Pack has no ${f}.`);
 }
+// mp4 and mov have "ftyp" at byte 4; webm starts with the EBML id.
+function checkVideo(buf, ext) {
+  const ok = ext === '.webm' ? buf.length > 4 && buf.readUInt32BE(0) === 0x1a45dfa3 : buf.length > 8 && buf.toString('latin1', 4, 8) === 'ftyp';
+  if (!ok) die(`Not a ${ext.slice(1)} video.`);
+}
 
-switch (cmd) {
-  case 'list': {
-    const st = args[0];
-    if (st && !STATUSES.includes(st)) die('Status must be one of: ' + STATUSES.join(', '));
-    const rows = sql(
-      `SELECT ref, status, test, mood, who, photo_count, email_status, consumed_at, created_at FROM orders${st ? ` WHERE status = '${st}'` : ''} ORDER BY created_at DESC LIMIT 200`
-    );
-    for (const r of rows) {
-      console.log(
-        [r.ref, r.status.padEnd(11), r.test ? 'TEST' : '    ', r.mood.padEnd(14), r.who.padEnd(8), `${r.photo_count} photos`,
-          `mail:${r.email_status}`, r.consumed_at ? 'consumed' : 'NOT-CONSUMED', day(r.created_at)].join('  ')
+// io: { sql(q) -> rows, r2put(key, file, type), r2get(key, file), r2del(key), log(line), now(), dry }
+// Only validated values (ref, status, numbers, hex, fixed keys) ever go into SQL.
+export function main(argv, io) {
+  const [cmd, ...args] = argv.filter((a) => !a.startsWith('--'));
+  const { sql, log, dry } = io;
+  function refArg(i = 0) {
+    const ref = String(args[i] || '').toUpperCase();
+    if (!REF_RE.test(ref)) die('Give an order ref like NX-AB23.');
+    return ref;
+  }
+  function one(ref) {
+    const r = sql(`SELECT * FROM orders WHERE ref = '${ref}'`)[0];
+    if (!r && !dry) die(`No order ${ref}.`);
+    return r || { ref, status: 'received', photo_keys: '[]' };
+  }
+  const refundedStop = (r) => { if (r.status === 'refunded') die(`${r.ref} is refunded. Nothing can change on it.`); };
+
+  switch (cmd) {
+    case 'list': {
+      const st = args[0];
+      if (st && !STATUSES.includes(st)) die('Status must be one of: ' + STATUSES.join(', '));
+      const rows = sql(
+        `SELECT ref, status, test, mood, who, photo_count, email_status, consumed_at, created_at FROM orders${st ? ` WHERE status = '${st}'` : ''} ORDER BY created_at DESC LIMIT 200`
       );
+      for (const r of rows) {
+        log([r.ref, r.status.padEnd(11), r.test ? 'TEST' : '    ', (r.mood || '-').padEnd(14), (r.who || '-').padEnd(8),
+          `${r.photo_count} photos`, `mail:${r.email_status}`, r.consumed_at ? 'consumed' : 'NOT-CONSUMED', day(r.created_at)].join('  '));
+      }
+      if (!dry && !rows.length) log('No orders.');
+      break;
     }
-    if (!dry && !rows.length) console.log('No orders.');
-    break;
+    case 'show': {
+      const r = one(refArg());
+      for (const [k, v] of Object.entries(r)) if (k !== 'recovery_hash' && k !== 'purchase_token') log(`${k.padEnd(20)} ${v ?? ''}`);
+      break;
+    }
+    case 'photos': {
+      const ref = refArg();
+      const r = one(ref);
+      const keys = JSON.parse(r.photo_keys);
+      const dir = resolve(args[1] || join('orders-photos', ref));
+      if (!keys.length && !dry) die(r.photos_deleted_at ? `Photos were deleted on ${day(r.photos_deleted_at)}.` : 'This order has no photos.');
+      if (!dry) mkdirSync(dir, { recursive: true });
+      for (const k of keys) io.r2get(k, join(dir, k.split('/').pop()));
+      if (!dry) log(`Saved ${keys.length} photos in ${dir}. Delete this folder when the theme is done.`);
+      break;
+    }
+    case 'preview': {
+      const ref = refArg();
+      const file = args[1];
+      if (!file || !existsSync(file)) die('Give the preview video file.');
+      const ext = extname(file).toLowerCase();
+      if (!VIDEO[ext]) die('The preview must be .mp4, .mov or .webm.');
+      checkVideo(readFileSync(file), ext);
+      const r = one(ref);
+      refundedStop(r);
+      if (r.photos_deleted_at) die(`${ref} is finished: its photos were deleted on ${day(r.photos_deleted_at)}.`);
+      const key = `orders/${ref}/preview${ext}`;
+      if (r.preview_key && r.preview_key !== key) io.r2del(r.preview_key);
+      io.r2put(key, resolve(file), VIDEO[ext]);
+      const now = io.now();
+      sql(`UPDATE orders SET preview_key = '${key}', preview_uploaded_at = ${now}, updated_at = ${now} WHERE ref = '${ref}'`);
+      log(`Preview stored in the order folder (${key}). It is deleted with the photos.`);
+      log(`Send it to the buyer, then: node tools/orders.mjs status ${ref} first_look`);
+      break;
+    }
+    case 'pack': {
+      const ref = refArg();
+      const file = args[1];
+      if (!file || !existsSync(file)) die('Give the pack zip file.');
+      const buf = readFileSync(file);
+      checkPack(buf);
+      const sha = createHash('sha256').update(buf).digest('hex');
+      const r = one(ref);
+      refundedStop(r);
+      if (r.status === 'ready') die(`${ref} is ready, so its pack can already be downloaded. To replace it, first: node tools/orders.mjs status ${ref} first_look`);
+      const key = `orders/${ref}/pack.zip`;
+      const now = io.now();
+      io.r2put(key, resolve(file), 'application/zip');
+      sql(`UPDATE orders SET pack_key = '${key}', pack_sha256 = '${sha}', pack_size = ${buf.length}, pack_uploaded_at = ${now}, pack_deleted_at = NULL, updated_at = ${now} WHERE ref = '${ref}'`);
+      log(`Pack stored for ${ref}, NOT downloadable yet. sha256 ${sha}.`);
+      log(`When the buyer says OK after the preview: node tools/orders.mjs status ${ref} ready`);
+      break;
+    }
+    case 'status': {
+      const ref = refArg();
+      const st = args[1];
+      if (st === 'refunded') die(`Refunds delete everything at once. Use: node tools/orders.mjs refund ${ref}`);
+      if (!STATUSES.includes(st)) die('Status must be one of: received, in_progress, first_look, ready');
+      const r = one(ref);
+      if (!dry) {
+        refundedStop(r);
+        if (st === 'first_look' && !r.preview_key) die(`Upload the preview video first: node tools/orders.mjs preview ${ref} <video>`);
+        if (st === 'ready' && r.status !== 'first_look') die(`"ready" comes after "first_look": the buyer must see the preview and say OK. ${ref} is ${r.status}.`);
+        if (st === 'ready' && !r.pack_key) die(`Upload the pack first: node tools/orders.mjs pack ${ref} <file.zip>`);
+      }
+      const now = io.now();
+      sql(`UPDATE orders SET status = '${st}'${st === 'ready' ? `, ready_at = ${now}` : ''}, updated_at = ${now} WHERE ref = '${ref}'`);
+      log(st === 'ready' ? `${ref} is now ready. The app can download the pack (sha256 ${r.pack_sha256}).` : `${ref} is now ${st}.`);
+      break;
+    }
+    case 'refund': {
+      const ref = refArg();
+      const r = one(ref);
+      const now = io.now();
+      if (r.wiped_at) {
+        log(`${ref} was already refunded and deleted on ${day(r.wiped_at)}.`);
+      } else {
+        // 1. Block the download at once. 2. Delete the files. 3. Empty the row. Safe to run again.
+        sql(`UPDATE orders SET status = 'refunded', refunded_at = COALESCE(refunded_at, ${now}), updated_at = ${now} WHERE ref = '${ref}'`);
+        const keys = orderFiles(r);
+        for (const k of keys) io.r2del(k);
+        sql(`UPDATE orders SET ${WIPE_SET.replace(/\s+/g, ' ').replace(/\?1/g, String(now))} WHERE ref = '${ref}'`);
+        log(`${ref} refunded. Deleted ${keys.length} files (photos, pack, preview video) and the brief, name, email and mobile.`);
+      }
+      log(`Kept (payment record): ${ref} · Play order ${r.play_order_id || '-'} · ${money(r)} · ordered ${day(r.created_at)} · refunded ${day(r.refunded_at || now)}`);
+      log('Now, by hand:');
+      log(`  1. Refund the order in Play Console (Order management → ${r.play_order_id || 'search ' + ref}), if not done yet.`);
+      log(`  2. Delete this order's chats and images in ChatGPT.`);
+      log(`  3. Send the thank-you message (reply to the order email for ${ref} in Zoho).`);
+      log(`  4. Then delete the order emails for ${ref} in Zoho, and orders-photos/${ref} on this computer if you downloaded the photos.`);
+      break;
+    }
+    case 'delete-photos': {
+      const ref = refArg();
+      const r = one(ref);
+      const keys = orderFiles({ photo_keys: r.photo_keys, preview_key: r.preview_key });
+      for (const k of keys) io.r2del(k);
+      const now = io.now();
+      sql(`UPDATE orders SET photo_keys = '[]', preview_key = NULL, photos_deleted_at = ${now}, updated_at = ${now} WHERE ref = '${ref}'`);
+      log(`Deleted ${keys.length} files of ${ref} (photos and preview video).`);
+      break;
+    }
+    default:
+      log(readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 17).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
   }
-  case 'show': {
-    const r = one(refArg());
-    for (const [k, v] of Object.entries(r)) if (k !== 'recovery_hash' && k !== 'purchase_token') console.log(`${k.padEnd(20)} ${v ?? ''}`);
-    break;
+}
+
+// ---------- CLI: wrangler against local (default) or --remote ----------
+function wranglerIo(argv) {
+  const dry = argv.includes('--dry-run');
+  const where = argv.includes('--remote') ? '--remote' : '--local';
+  const run = (list) => {
+    if (dry) {
+      console.log('wrangler ' + list.map((a) => (/[\s"'*]/.test(a) ? JSON.stringify(a) : a)).join(' '));
+      return '';
+    }
+    return execFileSync(WRANGLER, list, { cwd: API_DIR, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] });
+  };
+  return {
+    dry,
+    now: () => Date.now(),
+    log: (l) => console.log(l),
+    sql: (q) => {
+      const out = run(['d1', 'execute', DB, where, '--json', '--command', q]);
+      return dry ? [] : JSON.parse(out)[0].results;
+    },
+    r2put: (key, file, type) => run(['r2', 'object', 'put', `${BUCKET}/${key}`, '--file', file, '--content-type', type, where]),
+    r2get: (key, file) => run(['r2', 'object', 'get', `${BUCKET}/${key}`, '--file', file, where]),
+    r2del: (key) => run(['r2', 'object', 'delete', `${BUCKET}/${key}`, where]),
+  };
+}
+
+if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
+  const argv = process.argv.slice(2);
+  try {
+    main(argv, wranglerIo(argv));
+  } catch (err) {
+    if (!(err instanceof AdminError)) throw err;
+    console.error(err.message);
+    process.exit(1);
   }
-  case 'photos': {
-    const ref = refArg();
-    const r = one(ref);
-    const keys = JSON.parse(r.photo_keys);
-    const dir = resolve(args[1] || join('orders-photos', ref));
-    if (!keys.length && !dry) die(r.photos_deleted_at ? `Photos were deleted on ${day(r.photos_deleted_at)}.` : 'This order has no photos.');
-    if (!dry) mkdirSync(dir, { recursive: true });
-    for (const k of keys) wrangler(['r2', 'object', 'get', `${BUCKET}/${k}`, '--file', join(dir, k.split('/').pop()), where]);
-    if (!dry) console.log(`Saved ${keys.length} photos in ${dir}. Delete this folder when the theme is done.`);
-    break;
-  }
-  case 'status': {
-    const ref = refArg();
-    const st = args[1];
-    if (!STATUSES.includes(st)) die('Status must be one of: ' + STATUSES.join(', '));
-    const r = one(ref);
-    if (st === 'ready' && !r.pack_key && !dry) die(`Upload the pack first: node tools/orders.mjs pack ${ref} <file.zip>`);
-    const now = Date.now();
-    const extra = st === 'ready' ? `, ready_at = ${now}` : st === 'refunded' ? `, refunded_at = ${now}` : '';
-    sql(`UPDATE orders SET status = '${st}'${extra}, updated_at = ${now} WHERE ref = '${ref}'`);
-    console.log(`${ref} is now ${st}.`);
-    break;
-  }
-  case 'pack': {
-    const ref = refArg();
-    const file = args[1];
-    if (!file || !existsSync(file)) die('Give the pack zip file.');
-    const buf = readFileSync(file);
-    checkPack(buf);
-    const sha = createHash('sha256').update(buf).digest('hex');
-    one(ref);
-    const key = `orders/${ref}/pack.zip`;
-    const now = Date.now();
-    wrangler(['r2', 'object', 'put', `${BUCKET}/${key}`, '--file', resolve(file), '--content-type', 'application/zip', where]);
-    sql(`UPDATE orders SET pack_key = '${key}', pack_sha256 = '${sha}', pack_size = ${buf.length}, pack_uploaded_at = ${now}, pack_deleted_at = NULL, updated_at = ${now} WHERE ref = '${ref}'`);
-    console.log(`Pack uploaded for ${ref}. sha256 ${sha}. Now: node tools/orders.mjs status ${ref} ready`);
-    break;
-  }
-  case 'delete-photos': {
-    const ref = refArg();
-    const keys = JSON.parse(one(ref).photo_keys);
-    for (const k of keys) wrangler(['r2', 'object', 'delete', `${BUCKET}/${k}`, where]);
-    const now = Date.now();
-    sql(`UPDATE orders SET photo_keys = '[]', photos_deleted_at = ${now}, updated_at = ${now} WHERE ref = '${ref}'`);
-    console.log(`Deleted ${keys.length} photos of ${ref}.`);
-    break;
-  }
-  default:
-    console.log(
-      readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 14).map((l) => l.replace(/^\/\/ ?/, '')).join('\n')
-    );
 }

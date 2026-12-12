@@ -4,8 +4,8 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev --local",
-    "migrate:local": "wrangler d1 migrations apply orders --local",
-    "test": "vitest run"
+    "migrate:local": "wrangler d1 migrations apply nxtduo-orders --local",
+    "test": "vitest run && node --test test-node/admin.test.mjs"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.11.3",

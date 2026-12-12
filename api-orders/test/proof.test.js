@@ -20,7 +20,7 @@ describe('proof: one license-tester order end to end', () => {
     expect(row.email_status).toBe('sent');
     expect(row.recovery_hash).not.toContain(body.recoveryCode);
     expect(await env.ORDERS.get(`orders/${body.ref}/photo-1.jpg`)).not.toBeNull();
-    expect(s.play.calls.map((c) => c[0])).toEqual(['get', 'consume']);
+    expect(s.play.calls.map((c) => c[0])).toEqual(['get', 'consume', 'order']);
 
     expect(s.mails).toHaveLength(1);
     console.log('--- email ---\n' + s.mails[0].subject + '\n\n' + s.mails[0].text);
