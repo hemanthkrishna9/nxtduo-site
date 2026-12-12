@@ -14,8 +14,8 @@
     {
       "binding": "DB",
       "database_name": "nxtduo-orders",
-      // Placeholder. The founder replaces it with the id from `wrangler d1 create nxtduo-orders`.
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      // Created 12 Dec 2026.
+      "database_id": "05b2c1fd-5d60-4547-9945-7a808cc5a2e8",
       "migrations_dir": "migrations"
     }
   ],
