@@ -1,0 +1,6 @@
+# Copy to .dev.vars for local runs. .dev.vars is git-ignored and never served.
+PLAY_MODE=mock
+MAIL_MODE=mock
+ORDER_SIGNING_KEY=local-dev-only-not-a-real-secret-0123456789
+# Mock refunds: comma-separated purchase tokens that the daily cron treats as refunded.
+MOCK_VOIDED=

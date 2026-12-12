@@ -10,3 +10,7 @@ tools
 assets/nxtduo-icon-bg.png
 assets/nxtduo-icon.png
 .wrangler
+api-orders
+.worktrees
+.dev.vars
+node_modules

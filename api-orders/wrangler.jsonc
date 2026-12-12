@@ -1,0 +1,42 @@
+{
+  // Custom theme order API for NxtLauncher (ticket T-20261212-CT2).
+  // Separate from the site Worker on purpose: the site serves the repo root as
+  // public files, and this folder is listed in /.assetsignore.
+  // LOCAL ONLY for now: npm run migrate:local && npm run dev
+  "name": "nxtduo-api-orders",
+  "main": "src/index.js",
+  "compatibility_date": "2026-09-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  // Runs in front of the site Worker for these paths only.
+  "routes": [{ "pattern": "nxtduo.com/api/nxtlauncher/*", "zone_name": "nxtduo.com" }],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "nxtduo-orders",
+      // Placeholder. The founder replaces it with the id from `wrangler d1 create nxtduo-orders`.
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // Private bucket: no public access, no r2.dev URL, no custom domain.
+  "r2_buckets": [{ "binding": "ORDERS", "bucket_name": "nxtduo-orders" }],
+  // Order mail can only go to support@nxtduo.com.
+  "send_email": [{ "name": "EMAIL", "destination_address": "support@nxtduo.com" }],
+  "triggers": {
+    // Hourly: retry unsent emails and unconsumed purchases.
+    // 01:30 UTC daily: Play refunds, deletion rules, and the hourly work.
+    "crons": ["0 * * * *", "30 1 * * *"]
+  },
+  "vars": {
+    // "google" = real Android Publisher API (needs the PLAY_SERVICE_ACCOUNT secret).
+    // Local dev sets PLAY_MODE=mock and MAIL_MODE=mock in .dev.vars.
+    "PLAY_MODE": "google",
+    "MAIL_MODE": "cloudflare",
+    "PACKAGE_NAME": "com.nxtduo.launcher",
+    "PRODUCT_ID": "custom_theme",
+    "MAIL_FROM": "orders@nxtduo.com",
+    "MAIL_TO": "support@nxtduo.com"
+  }
+  // Secrets (never in this file): PLAY_SERVICE_ACCOUNT (JSON key), ORDER_SIGNING_KEY (random, 32+ bytes).
+}
