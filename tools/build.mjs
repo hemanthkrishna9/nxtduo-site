@@ -394,7 +394,7 @@ function privacyPage(a) {
       <a class="app-line" href="/${a.slug}/"><img src="${iconSm(a)}" width="48" height="48" alt="" />${esc(a.name)}</a>
       <h1>Privacy Policy</h1>
       <p class="intro">${esc(a.privacy.intro)} ${esc(a.name)} is made by NxtDuo, a two-person app studio in India.</p>
-      <p class="meta">Effective date: ${esc(a.privacy.effective)} · Contact: <a href="mailto:${EMAIL}">${EMAIL}</a></p>
+      <p class="meta">${a.privacy.effective ? `Effective date: ${esc(a.privacy.effective)} · ` : ""}Contact: <a href="mailto:${EMAIL}">${EMAIL}</a></p>
     </div>
 
     <div class="content policy">
