@@ -136,20 +136,20 @@ export const apps = [
     tagline: "A home screen that feels like yours.",
     summary:
       "An Android launcher with hand-made themes, gentle effects like rain and snow, and a daily streak that unlocks new themes. Your app list never leaves your phone, and there are no ads on the home screen.",
-    status: { label: "Coming soon to Google Play", kind: "dev" },
-    statusNote: "In final testing. Coming soon to Google Play for Android phones.",
+    status: { label: "Live on Android", kind: "live" },
+    statusNote: "Free on Google Play.",
     chips: ["Android", "Free with optional Premium", "English · हिंदी"],
     accent: "#ff4f1f",
     accentInk: "#b3330f",
-    cta: { label: "Ask about early access", href: mail("NxtLauncher early access"), external: true },
-    facts: { Status: "In testing · Google Play soon", Platform: "Android 8 and newer", Price: "Free · Premium ₹49/month, ₹499/year or ₹1,999 once", Languages: "English, Hindi" },
+    cta: { label: "Get it on Google Play", href: "https://play.google.com/store/apps/details?id=com.nxtduo.launcher", external: true },
+    facts: { Status: "Live on Android", Platform: "Android 8 and newer", Price: "Free · Premium ₹49/month, ₹499/year or ₹1,999 once", Languages: "English, Hindi" },
     seo: {
       title: "NxtLauncher: Android launcher with beautiful themes",
       description:
         "NxtLauncher is an Android home screen launcher with hand-made themes, rain and snow effects, folders, hidden apps and a daily streak. No ads on the home screen.",
       appCategory: "UtilitiesApplication",
       os: "Android",
-      sameAs: [],
+      sameAs: ["https://play.google.com/store/apps/details?id=com.nxtduo.launcher"],
       free: true,
     },
     sections: [
@@ -165,16 +165,16 @@ export const apps = [
       },
       {
         h: "Free and Premium",
-        html: `<p>NxtLauncher is free. A few theme or effect switches each day are free; after that you can watch 3 short ads, only when you choose to. There are never ads on the home screen. Premium removes all ads and opens every premium theme: ₹49 a month, ₹499 a year, or ₹1,999 once for life. You can also buy a single theme to keep.</p>`,
+        html: `<p>NxtLauncher is free. A few theme or effect changes are free; after that you can watch short video ads for a change, only when you choose to. A small banner ad can show at the bottom of four settings pages (from version 1.1.0). There are never ads on the home screen or in Pocket. Premium removes all ads and opens every premium theme: ₹49 a month, ₹499 a year, or ₹1,999 once for life. You can also buy a single theme to keep.</p>`,
       },
       {
         h: "How to get it",
-        html: `<p>NxtLauncher is in final testing and is coming soon to Google Play. It needs Android 8 or newer. iPhones do not allow other home screens, so there is no iPhone version.</p>`,
+        html: `<p><a href="https://play.google.com/store/apps/details?id=com.nxtduo.launcher">Get NxtLauncher on Google Play</a>. It needs Android 8 or newer. iPhones do not allow other home screens, so there is no iPhone version.</p>`,
       },
     ],
     faq: [
       ["Is NxtLauncher free?", "Yes. You can use it free. Premium (₹49 a month, ₹499 a year or ₹1,999 once) removes the ads and opens every premium theme."],
-      ["Are there ads on my home screen?", "No. Ads play only when you choose to watch them: to switch a theme or an effect after the free switches for the day, or to earn a Roadmap key. Premium has no ads at all."],
+      ["Are there ads on my home screen?", "No. Video ads play only when you choose to watch them: to change a theme or an effect after your free changes, to try a theme, or to earn a Roadmap key. A small banner ad can show at the bottom of four settings pages. Premium has no ads at all."],
       ["Is there an iPhone version?", "No. iPhones do not allow a different home screen app, so NxtLauncher is for Android only."],
     ],
     privacy: { effective: "30 December 2026", intro: "This policy explains what NxtLauncher does with your data. In short: there is no account, your app list stays on your phone, and the app's outside services are Google AdMob (ads) and Google Play (purchases). Custom theme orders, and only those, also use Cloudflare, Zoho, OpenAI and WhatsApp (see below). NxtDuo receives personal data only if you order a custom theme. NxtLauncher does not use your location." },
