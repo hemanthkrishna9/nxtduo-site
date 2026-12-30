@@ -177,7 +177,7 @@ export const apps = [
       ["Are there ads on my home screen?", "No. Ads play only when you choose to watch them: to switch a theme or an effect after the free switches for the day, or to earn a Roadmap key. Premium has no ads at all."],
       ["Is there an iPhone version?", "No. iPhones do not allow a different home screen app, so NxtLauncher is for Android only."],
     ],
-    privacy: { effective: "30 December 2026", intro: "This policy explains what NxtLauncher does with your data. In short: there is no account, your app list stays on your phone, and the app's outside services are Google AdMob (ads you choose to watch) and Google Play (purchases). Custom theme orders, and only those, also use Cloudflare, Zoho, OpenAI and WhatsApp (see below). NxtDuo receives personal data only if you order a custom theme. NxtLauncher does not use your location." },
+    privacy: { effective: "30 December 2026", intro: "This policy explains what NxtLauncher does with your data. In short: there is no account, your app list stays on your phone, and the app's outside services are Google AdMob (ads) and Google Play (purchases). Custom theme orders, and only those, also use Cloudflare, Zoho, OpenAI and WhatsApp (see below). NxtDuo receives personal data only if you order a custom theme. NxtLauncher does not use your location." },
   },
   {
     slug: "passon",
